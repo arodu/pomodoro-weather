@@ -1,4 +1,4 @@
-// Pruebas de humo de los módulos puros (Node >= 20): npm test
+// Smoke tests for the pure modules (Node >= 20): npm test
 import assert from "node:assert/strict";
 import {
   defaultConfig, sanitizeConfig, loadConfig, saveConfig, CONFIG_KEY, DEFAULT_LOCATION,
@@ -26,14 +26,14 @@ async function testAsync(name, fn) {
 }
 
 console.log("config");
-test("defaults y sanitizado", () => {
+test("defaults and sanitizing", () => {
   const d = defaultConfig();
   assert.equal(d.location, null);
   assert.equal(d.times.work, 25);
   const s = sanitizeConfig({
     times: { work: -5, break: 999, longBreak: "abc" },
     longBreakInterval: 0,
-    colors: { Work: "#ABCDEF", Break: "rojo" },
+    colors: { Work: "#ABCDEF", Break: "red" },
     location: { name: "X", latitude: 200, longitude: 0 },
     followLocation: false,
   });
@@ -46,7 +46,7 @@ test("defaults y sanitizado", () => {
   assert.equal(s.location, null);
   assert.equal(s.followLocation, false);
 });
-test("campos numéricos vacíos usan el valor por defecto (no el mínimo)", () => {
+test("empty numeric fields use the default value (not the minimum)", () => {
   const s = sanitizeConfig({
     times: { work: "", break: null, longBreak: "   " },
     travelThresholdKm: "",
@@ -73,20 +73,20 @@ test("localStorage load/save", () => {
   assert.equal(loaded.location.source, "gps");
 });
 
-console.log("clima / WMO");
-test("descripciones día/noche", () => {
-  assert.equal(describeWeather(0, true, 12), "Despejado");
-  assert.equal(describeWeather(0, false, 23), "Noche despejada");
-  assert.equal(describeWeather(1, false, 23), "Noche clara");
-  assert.equal(describeWeather(2, true, 12), "Parcialmente nublado");
-  assert.equal(describeWeather(3, true, 12), "Nublado");
-  assert.equal(describeWeather(45, true, 6), "Bruma matinal");
-  assert.equal(describeWeather(45, true, 18), "Niebla");
-  assert.equal(describeWeather(63, true, 12), "Lluvia");
-  assert.equal(describeWeather(95, true, 12), "Tormenta");
-  assert.equal(describeWeather(null, true, 12), "Sin datos");
+console.log("weather / WMO");
+test("day/night descriptions", () => {
+  assert.equal(describeWeather(0, true, 12), "Clear");
+  assert.equal(describeWeather(0, false, 23), "Clear night");
+  assert.equal(describeWeather(1, false, 23), "Mainly clear night");
+  assert.equal(describeWeather(2, true, 12), "Partly cloudy");
+  assert.equal(describeWeather(3, true, 12), "Overcast");
+  assert.equal(describeWeather(45, true, 6), "Morning mist");
+  assert.equal(describeWeather(45, true, 18), "Fog");
+  assert.equal(describeWeather(63, true, 12), "Rain");
+  assert.equal(describeWeather(95, true, 12), "Thunderstorm");
+  assert.equal(describeWeather(null, true, 12), "No data");
 });
-test("mapeo de condiciones", () => {
+test("condition mapping", () => {
   const c = weatherConditions(63, 92, 55);
   assert.equal(c.rain, 0.78);
   assert.equal(c.cloud, 0.92);
@@ -99,16 +99,16 @@ test("mapeo de condiciones", () => {
   assert.equal(cloudForCode(2), 55);
   assert.equal(cloudForCode(3), 95);
 });
-test("fechas y horas de ciudad", () => {
+test("city dates and times", () => {
   const ms = parseCityIso("2026-12-25T18:16");
   const p = pseudoParts(ms);
   assert.equal(p.hour, 18);
   assert.equal(p.minute, 16);
   assert.equal(formatCityTime(ms, { hour12: false }), "18:16");
   assert.equal(formatCityTime(ms, { hour12: true }), "6:16 pm");
-  assert.equal(formatCityDate(ms), "vie 25 dic");
+  assert.equal(formatCityDate(ms), "Fri 25 Dec");
 });
-test("respaldo offline usa desfase de ciudad", () => {
+test("offline fallback uses the city offset", () => {
   const st = fallbackState(DEFAULT_LOCATION, -14400, "America/Caracas");
   assert.equal(st.utcOffsetSeconds, -14400);
   assert.equal(st.fetchedOk, false);
@@ -116,11 +116,11 @@ test("respaldo offline usa desfase de ciudad", () => {
   const live = Date.now();
   assert.ok(Math.abs((nowP - live) / 3600000 + 4) < 0.01);
   const ctx = buildRenderContext(st, null, Date.now());
-  assert.equal(ctx.text, "Sin conexión");
+  assert.equal(ctx.text, "Offline");
 });
 
-console.log("contexto de render");
-test("vista previa interpola temperatura y usa nubosidad del código", () => {
+console.log("render context");
+test("preview interpolates temperature and uses cloud cover from the code", () => {
   const sunrise = Date.UTC(2026, 11, 25, 6, 43);
   const sunset = Date.UTC(2026, 11, 25, 18, 16);
   const st = {
@@ -139,12 +139,12 @@ test("vista previa interpola temperatura y usa nubosidad del código", () => {
   assert.equal(ctx.cond.precipProb, 0.8);
   assert.equal(ctx.windKmh, 34);
   assert.ok(Math.abs(ctx.temp - 28.75) < 1e-6);
-  assert.equal(ctx.text, "Nublado");
+  assert.equal(ctx.text, "Overcast");
   assert.equal(ctx.isPreview, true);
 });
 
-console.log("distancia / viaje");
-test("haversine y relocalización", () => {
+console.log("distance / travel");
+test("haversine and relocation", () => {
   assert.ok(haversineKm(9.9115, -67.3583, 9.9115, -67.3583) < 0.001);
   const caracas = { latitude: 10.4806, longitude: -66.9036 };
   const d = haversineKm(DEFAULT_LOCATION.latitude, DEFAULT_LOCATION.longitude, caracas.latitude, caracas.longitude);
@@ -154,47 +154,47 @@ test("haversine y relocalización", () => {
 });
 
 console.log("pomodoro");
-test("ciclo trabajo → descanso → trabajo y descanso largo", () => {
+test("work -> break -> work cycle and long break", () => {
   const p = new PomodoroTimer({ times: { work: 25, break: 5, longBreak: 15 }, longBreakInterval: 2, autoStartBreak: true, autoStartWork: false });
   const t0 = 1_000_000_000;
   p.toggle(t0);
   assert.equal(p.running, true);
   assert.equal(p.accentKey, "Work");
   assert.equal(p.timeTextAt(t0), "25:00");
-  // termina trabajo 1 → descanso automático
+  // work 1 ends -> break starts automatically
   let ev = p.tick(t0 + 25 * 60 * 1000);
   assert.equal(ev.kind, "work_finished");
   assert.equal(p.mode, "break");
   assert.equal(p.running, true);
-  // termina descanso → idle en trabajo
+  // break ends -> idle in work mode
   ev = p.tick(t0 + 30 * 60 * 1000);
   assert.equal(ev.kind, "break_finished");
   assert.equal(p.active, false);
   assert.equal(p.mode, "work");
-  // segundo trabajo → descanso largo
+  // second work -> long break
   p.toggle(t0 + 31 * 60 * 1000);
   ev = p.tick(t0 + 56 * 60 * 1000);
   assert.equal(ev.kind, "work_finished");
   assert.equal(p.mode, "longBreak");
   assert.equal(p.duration, 15 * 60);
 });
-test("un tick tardío conserva el calendario de la fase siguiente", () => {
+test("a late tick keeps the next phase schedule", () => {
   const p = new PomodoroTimer({ times: { work: 25, break: 5, longBreak: 15 }, longBreakInterval: 2, autoStartBreak: true, autoStartWork: true });
   const t0 = 3_000_000_000;
   p.start(t0);
-  // El tick llega 3 min tarde (pestaña en segundo plano): el descanso ya empezó hace 3 min.
+  // The tick arrives 3 min late (background tab): the break already started 3 min ago.
   const ev = p.tick(t0 + 28 * 60 * 1000);
   assert.equal(ev.kind, "work_finished");
   assert.equal(p.mode, "break");
   assert.ok(Math.abs(p.remainingAt(t0 + 28 * 60 * 1000) - 120) < 1e-6);
   assert.ok(Math.abs(p.deadline - (t0 / 1000 + 30 * 60)) < 1e-6);
-  // A los 30 min exactos termina el descanso y empieza el trabajo con deadline encadenado.
+  // At exactly 30 min the break ends and work starts with a chained deadline.
   const ev2 = p.tick(t0 + 30 * 60 * 1000);
   assert.equal(ev2.kind, "break_finished");
   assert.equal(p.mode, "work");
   assert.ok(Math.abs(p.deadline - (t0 / 1000 + 55 * 60)) < 1e-6);
 });
-test("pausa/reanudar conserva duración y progreso", () => {
+test("pause/resume keeps duration and progress", () => {
   const p = new PomodoroTimer({ times: { work: 10, break: 5, longBreak: 15 } });
   const t0 = 2_000_000_000;
   p.start(t0);
@@ -214,8 +214,8 @@ test("pausa/reanudar conserva duración y progreso", () => {
   assert.equal(p.completedWork, 0);
 });
 
-console.log("paletas");
-test("paletas completas y sin mutación de las base", () => {
+console.log("palettes");
+test("complete palettes and no mutation of the base ones", () => {
   const pals = buildPalettes();
   for (const name of PALETTE_NAMES) {
     for (const k of PALETTE_KEYS) assert.ok(Array.isArray(pals[name][k]) && pals[name][k].length === 3, `${name}.${k}`);
@@ -230,12 +230,12 @@ test("paletas completas y sin mutación de las base", () => {
   same.sky_top[0] = 0;
   assert.notEqual(pals.day.sky_top[0], 0);
 });
-test("fase lunar en rango", () => {
+test("moon phase in range", () => {
   const f = moonPhaseFraction(Date.UTC(2026, 11, 25, 21, 0));
   assert.ok(f >= 0 && f < 1);
 });
 
-console.log("HTTP simulado");
+console.log("simulated HTTP");
 const fixture = {
   utc_offset_seconds: -14400,
   timezone: "America/Caracas",
@@ -268,10 +268,10 @@ const fakeFetch = async (url) => ({
   },
 });
 
-// Fijamos el reloj a 2026-12-25 15:00 UTC-4 para que el fixture coincida con "hoy"
+// Pin the clock to 2026-12-25 15:00 UTC-4 so the fixture matches "today"
 const RealDateNow = Date.now;
 Date.now = () => Date.UTC(2026, 11, 25, 19, 0, 0);
-await testAsync("fetchForecast parsea current, hourly, wind y hourly wind", async () => {
+await testAsync("fetchForecast parses current, hourly, wind and hourly wind", async () => {
   const st = await fetchForecast({ ...DEFAULT_LOCATION }, { fetchImpl: fakeFetch });
   assert.equal(st.fetchedOk, true);
   assert.equal(st.utcOffsetSeconds, -14400);
@@ -299,7 +299,7 @@ await testAsync("geocodeCity / reverseGeocode", async () => {
   const fallback = await reverseGeocode(10, -68, { fetchImpl: async () => { throw new Error("offline"); } });
   assert.equal(fallback.name, "10.00, -68.00");
 });
-test("caché de clima", () => {
+test("weather cache", () => {
   const mem = new Map();
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
   const st = fallbackState(DEFAULT_LOCATION, -14400, "America/Caracas");
@@ -314,4 +314,4 @@ test("caché de clima", () => {
 });
 Date.now = RealDateNow;
 
-console.log(`\n${passed} pruebas OK`);
+console.log(`\n${passed} tests OK`);

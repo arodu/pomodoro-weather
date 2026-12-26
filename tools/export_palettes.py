@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Regenera js/palettes.js desde la app de escritorio hermana (../clima-pomodoro).
+"""Regenerate js/palettes.js from the sibling desktop app (../clima-pomodoro).
 
-Uso: python3 tools/export_palettes.py [ruta_clima_pomodoro]
-Requiere que el proyecto de escritorio esté en ../clima-pomodoro (por defecto).
+Usage: python3 tools/export_palettes.py [clima_pomodoro_path]
+Expects the desktop project at ../clima-pomodoro (default).
 """
 import ast
 import json
@@ -18,7 +18,7 @@ def get_dict(path: Path, name: str):
     for node in tree.body:
         if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
             return ast.literal_eval(node.value)
-    raise SystemExit(f"No se encontró {name} en {path}")
+    raise SystemExit(f"Could not find {name} in {path}")
 
 
 def main():
@@ -26,9 +26,9 @@ def main():
     extra = get_dict(DESKTOP / "landscapes" / "morros.py", "EXTRA_PALETTES")
     out = ROOT / "js" / "palettes.js"
     out.write_text(
-        "// Paletas hi-bit portadas 1:1 desde la app de escritorio\n"
+        "// hi-bit palettes ported 1:1 from the desktop app\n"
         "// (scene_core.BASE_PALETTES_HEX + landscapes/morros.EXTRA_PALETTES).\n"
-        "// Regla de oro: NUNCA mutar las paletas base; mezclar siempre devolviendo copias.\n\n"
+        "// Golden rule: NEVER mutate the base palettes; always blend returning copies.\n\n"
         + "export const BASE_PALETTES_HEX = " + json.dumps(base, ensure_ascii=False, indent=2) + ";\n\n"
         + "export const MORROS_EXTRA_PALETTES_HEX = " + json.dumps(extra, ensure_ascii=False, indent=2) + ";\n\n"
         + '''export const PALETTE_NAMES = ["day", "golden", "dawn", "dusk", "night", "storm"];
@@ -63,7 +63,7 @@ export function buildPalettes() {
   return out;
 }
 
-// Mezcla dos paletas devolviendo SIEMPRE copias nuevas (nunca referencias a las base).
+// Blend two palettes, ALWAYS returning new copies (never references to the base ones).
 export function blendPal(a, b, t, keys = PALETTE_KEYS) {
   const out = {};
   if (t <= 0) { for (const k of keys) out[k] = a[k].slice(); return out; }
@@ -74,7 +74,7 @@ export function blendPal(a, b, t, keys = PALETTE_KEYS) {
 ''',
         encoding="utf-8",
     )
-    print(f"palettes.js regenerado desde {DESKTOP} ({len(base)} paletas base, {len(extra)} extra)")
+    print(f"palettes.js regenerated from {DESKTOP} ({len(base)} base palettes, {len(extra)} extra)")
 
 
 if __name__ == "__main__":

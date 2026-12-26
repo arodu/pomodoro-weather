@@ -1,5 +1,5 @@
-// Configuración persistente en localStorage.
-// Módulo puro (sin DOM) para poder probarlo con Node.
+// Persistent configuration in localStorage.
+// Pure module (no DOM) so it can be tested with Node.
 
 export const STORAGE_PREFIX = "clima-pomodoro-pwa";
 export const CONFIG_KEY = `${STORAGE_PREFIX}:config:v1`;
@@ -28,10 +28,10 @@ export function defaultConfig() {
   return {
     version: 1,
     scene: "morros",
-    // null = aún no hay ubicación guardada (se pregunta al usuario la 1ª vez)
+    // null = no saved location yet (the user is asked on first launch)
     location: null,
-    // Si viaja: al abrir / volver a la pestaña se comprueba la posición y se
-    // actualiza la ubicación si está a más de travelThresholdKm.
+    // Travel: on open / when returning to the tab, check the position and
+    // update the location if it is farther than travelThresholdKm.
     followLocation: true,
     travelThresholdKm: 25,
     weather: { refreshMinutes: 10 },
@@ -63,7 +63,7 @@ export function mergeDeep(base, extra) {
 }
 
 const clampNum = (v, lo, hi, fallback) => {
-  // Un campo vacío/null no es un 0 válido: usa el valor por defecto.
+  // An empty/null field is not a valid 0: use the default value instead.
   if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return fallback;
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
@@ -156,7 +156,7 @@ export function saveConfig(config, storage) {
     try {
       st.setItem(CONFIG_KEY, JSON.stringify(clean));
     } catch {
-      /* cuota llena o modo privado: la app sigue funcionando en memoria */
+      /* quota full or private mode: the app keeps working in memory */
     }
   }
   return clean;
@@ -168,7 +168,7 @@ export function clearStoredConfig(storage) {
     try {
       st.removeItem(CONFIG_KEY);
     } catch {
-      /* ignorar */
+      /* ignore */
     }
   }
 }

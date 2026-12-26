@@ -1,10 +1,10 @@
-// Service Worker de Clima Pomodoro PWA.
-// - Precachea el shell (funciona offline y bajo subruta de GitHub Pages).
-// - Las APIs externas (Open-Meteo, geocodificación inversa) van directas a red;
-//   la app cachea el último clima en localStorage.
-// IMPORTANTE: al cambiar archivos del shell, sube VERSION para invalidar caché.
+// Weather Pomodoro PWA service worker.
+// - Precaches the shell (works offline and under a GitHub Pages subpath).
+// - External APIs (Open-Meteo, reverse geocoding) go straight to the network;
+//   the app caches the latest weather in localStorage.
+// IMPORTANT: when changing any shell file, bump VERSION to invalidate the cache.
 
-const VERSION = "clima-pomodoro-pwa-v3";
+const VERSION = "clima-pomodoro-pwa-v4";
 const SCOPE_URL = new URL("./", self.location.href).href;
 
 const SHELL = [
@@ -55,9 +55,9 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return; // APIs externas: red directa
+  if (url.origin !== self.location.origin) return; // external APIs: straight to network
 
-  // Navegación: shell cacheado primero, red como respaldo; fallback offline a index.
+  // Navigation: cached shell first, network as fallback; offline fallback to index.
   if (req.mode === "navigate") {
     event.respondWith(
       caches.match(INDEX_URL).then((cached) => cached || fetch(req).catch(() => caches.match(INDEX_URL)))
@@ -65,7 +65,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Estáticos same-origin: cache-first con actualización en segundo plano.
+  // Same-origin static assets: cache-first with background update.
   event.respondWith(
     caches.match(req).then((cached) => {
       const network = fetch(req).then((res) => {

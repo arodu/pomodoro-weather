@@ -1,49 +1,49 @@
-# Plan y checklist de paridad
+# Parity plan and checklist
 
-Estado a 2026-12-26. Referencia: `../clima-pomodoro` (escritorio).
+Status as of 2026-12-26. Reference: `../clima-pomodoro` (desktop).
 
-## Fase 1 — Base PWA (HECHO)
+## Phase 1 — PWA base (DONE)
 
-- [x] Shell instalable: `manifest.webmanifest`, iconos 192/512/maskable/apple, `.nojekyll`, workflow de GitHub Pages con rutas relativas.
-- [x] Service worker: precache del shell, navegación offline a `index.html`, cache-first same-origin, limpieza de versiones viejas.
-- [x] Layout vertical móvil-first con canvas a pantalla completa, HUD superior/inferior translúcido con color de banda dinámico, safe-areas, fuente Fredoka local.
-- [x] Configuración web completa en `localStorage` (con sanitizado): ubicación, viaje automático + umbral, pomodoro, sonido/volumen, notificaciones, colores de acento, refresco del clima, borrar caché, restablecer.
-- [x] Primera vez: onboarding (“Usar mi ubicación” / buscar ciudad / San Juan de los Morros). Geocodificación inversa con fallback a coordenadas.
-- [x] Viaje: chequeo silencioso con GPS si el permiso ya está concedido; actualiza sola si distancia ≥ umbral (25 km por defecto; máx. 1 chequeo/15 min y al volver a la pestaña).
-- [x] Clima Open-Meteo: actual + hourly (temp, WMO, prob. lluvia, viento) + salida/puesta; caché offline 6 h; respaldo sin red con zona horaria de ciudad; refresco periódico.
-- [x] Pomodoro con deadlines, pausa/reanudar, descanso largo cada N, auto-inicio, alarma Web Audio, notificaciones del navegador, barra de progreso y acentos por estado.
-- [x] Línea de tiempo con vista previa (temp/clima/viento interpolados) y retorno suave a la hora real.
-- [x] Escena vertical hi-bit fiel al escritorio (`240×H`, H 420–600 según aspecto): cielo Bayer, sol/luna fases, estrellas, nubes cel-shaded de base recta (8 sprites) con entrada desde borde + disolución + techo Bayer, Los Morros completos cel-shaded con tonos precalculados, lomas, bruma Bayer, nieve en cumbres, lago con reflexión/horizonte/columna con lengüetas/rizos/ondas de lluvia, cabaña 3D (fachada a dos aguas, tejas, ventanas con cruceta, puerta, chimenea) + humo + muelle con pilotes + **bote actor** (amarrado/cruce/pesca/regreso), arboleda venezolana por especie (samán, ceiba, cují, araguaney feb–may, palmas), arboleda lejana, arbustos, primer plano con promontorio + banco + palmas en silueta + juncos/eneas + aves + luciérnagas.
-- [x] Clima en escena: lluvia, nieve, granizo en tormentas fuertes, niebla en franjas, relámpagos, arcoíris con prob. lluvia ≥60 %, estrellas fugaces, fuegos artificiales (24/25/31 dic, 1 ene).
-- [x] Transiciones suaves de clima y hora (sin reinicios; nubes no aparecen de golpe).
-- [x] Iconos PWA (192/512/maskable/apple) derivados del icono original de escritorio (`assets/icon-source.png`).
-- [x] Correcciones de revisión: `barSignature`, carrera de `refreshWeather` con cambio de ubicación, `maybeTravelCheck` solo con permiso `granted`, slider con teclado, restablecer refresca el clima, campos numéricos vacíos usan defaults, pomodoro con calendario encadenado y tick en intervalo.
-- [x] Pruebas Node (17) + verificación visual headless (4 tamaños, 9 climas) + offline.
+- [x] Installable shell: `manifest.webmanifest`, 192/512/maskable/apple icons, `.nojekyll`, GitHub Pages workflow with relative paths.
+- [x] Service worker: shell precache, offline navigation to `index.html`, same-origin cache-first, cleanup of old versions.
+- [x] Mobile-first portrait layout with full-screen canvas, translucent top/bottom HUD with dynamic band color, safe areas, local Fredoka font.
+- [x] Complete web settings in `localStorage` (with sanitization): location, automatic travel + threshold, pomodoro, sound/volume, notifications, accent colors, weather refresh, clear cache, reset.
+- [x] First run: onboarding (“Use my location” / search city / San Juan de los Morros). Reverse geocoding with coordinates fallback.
+- [x] Travel: silent GPS check if permission is already granted; updates automatically if distance ≥ threshold (25 km by default; max 1 check/15 min and on returning to the tab).
+- [x] Open-Meteo weather: current + hourly (temp, WMO, rain prob., wind) + sunrise/sunset; 6 h offline cache; no-network fallback with city time zone; periodic refresh.
+- [x] Pomodoro with deadlines, pause/resume, long break every N, auto-start, Web Audio alarm, browser notifications, progress bar and per-state accents.
+- [x] Timeline with preview (interpolated temp/weather/wind) and smooth return to real time.
+- [x] Portrait hi-bit scene faithful to the desktop app (`240×H`, H 420–600 depending on aspect ratio): Bayer sky, sun/moon phases, stars, cel-shaded clouds with flat bases (8 sprites) with edge entry + dissolve + Bayer ceiling, full cel-shaded Los Morros with precomputed tones, hills, Bayer haze, peak snow, lake with reflection/horizon/tabbed column/ripples/rain rings, 3D cabin (gabled façade, tiles, mullioned windows, door, chimney) + smoke + pier with pilings + **actor boat** (moored/crossing/fishing/return), Venezuelan trees by species (samán, ceiba, cují, araguaney Feb–May, palms), distant treeline, shrubs, foreground with promontory + bank + silhouette palms + reeds/cattails + birds + fireflies.
+- [x] Scene weather: rain, snow, hail in strong storms, banded fog, lightning, rainbow with rain prob. ≥60 %, shooting stars, fireworks (24/25/31 Dec, 1 Jan).
+- [x] Smooth weather and time transitions (no restarts; clouds do not pop in).
+- [x] PWA icons (192/512/maskable/apple) derived from the original desktop icon (`assets/icon-source.png`).
+- [x] Review fixes: `barSignature`, `refreshWeather` race with location change, `maybeTravelCheck` only with `granted` permission, keyboard slider, reset refreshes weather, empty numeric fields use defaults, pomodoro with chained schedule and interval tick.
+- [x] Node tests (17) + headless visual verification (4 sizes, 9 weathers) + offline.
 
-## Fase 2 — Paridad de escena y eventos (PENDIENTE)
+## Phase 2 — Scene parity and events (PENDING)
 
-- [ ] Eventos de cielo del escritorio: satélite, avión con luz roja, Venus (lucero), halo lunar/parhelios, velo de nube, eclipse lunar (fechas `LUNAR_ECLIPSES`), rayos crepusculares, relámpago de calor.
-- [ ] Lluvia de meteoros por fechas (`METEOR_SHOWERS`: Cuadrántidas, Líridas, Eta Acuáridas, Perseidas, Oriónidas, Leónidas, Gemínidas, Úrsidas) en vez de probabilidad genérica.
-- [ ] Chubasco con sol (`sun_shower`) como evento con ciclo y arcoíris ligado a él (hoy el arcoíris es una función senoidal simple).
-- [ ] Acumulación de nieve en el suelo, techos/árboles y ventisqueros (el granizo en tormentas fuertes ya está).
-- [x] Bote único actor: amarrado, cruce ocasional o sale a pescar con remero/caña/boya/picada/farol/regreso.
-- [ ] Escena viva restante: pescador en muelle (compartido con el bote), patos, garza, mariposas/libélula, capibara, saltos de pez, TV parpadeante, hojas que caen con viento, nenúfares, guirnalda de luces, reflejo de fuegos artificiales.
-- [x] Árboles por especie (samán/ceiba/cují/araguaney) con plantilla cel-shaded por tamaño y floración mar–abr (parcial feb/may); palmas/chaguaramos.
-- [ ] Detalles hi-bit: pulir sombreado de copas, reflejo de nubes/árboles, disposición de nubes, opciones de calidad/rendimiento en móviles lentos (bajar fps o resolución lógica).
-- [ ] Eventos ligados al clima que faltan: `heat lightning`, ráfagas (`wind_boost`), niebla que se abre (`fog_open`), viento afectando lluvia/hojas/humo con la misma fórmula del escritorio (parcialmente hecho).
+- [ ] Desktop sky events: satellite, airplane with red light, Venus (morning/evening star), lunar halo/parhelia, cloud veil, lunar eclipse (dates `LUNAR_ECLIPSES`), crepuscular rays, heat lightning.
+- [ ] Meteor showers by date (`METEOR_SHOWERS`: Quadrantids, Lyrids, Eta Aquariids, Perseids, Orionids, Leonids, Geminids, Ursids) instead of a generic probability.
+- [ ] Sun shower (`sun_shower`) as an event with a cycle and rainbow tied to it (today the rainbow is a simple sine function).
+- [ ] Snow accumulation on the ground, roofs/trees and snowdrifts (hail in strong storms is already there).
+- [x] Single actor boat: moored, occasional crossing, or heading out to fish with rower/rod/buoy/bite/lantern/return.
+- [ ] Remaining living scene: fisherman on the pier (shared with the boat), ducks, heron, butterflies/dragonfly, capybara, fish jumps, flickering TV, leaves falling in the wind, water lilies, string lights, fireworks reflection.
+- [x] Trees by species (samán/ceiba/cují/araguaney) with cel-shaded template by size and Mar–Apr blooming (partial Feb/May); palms/chaguaramos.
+- [ ] Hi-bit details: polish canopy shading, cloud/tree reflections, cloud layout, quality/performance options on slow phones (lower fps or logical resolution).
+- [ ] Missing weather-linked events: `heat lightning`, gusts (`wind_boost`), opening fog (`fog_open`), wind affecting rain/leaves/smoke with the same desktop formula (partially done).
 
-## Fase 3 — PWA / UX (PENDIENTE)
+## Phase 3 — PWA / UX (PENDING)
 
-- [ ] Botón/aviso “Instalar app” (`beforeinstallprompt`) y guía iOS (Compartir → Añadir a pantalla de inicio).
-- [ ] Aviso de nueva versión del SW (“Actualizar”) y recarga controlada.
-- [ ] Exportar/importar configuración (JSON) y restablecer solo ubicación.
-- [ ] Unidades: °F opcional; reloj 12/24 h ya existe en config (añadir control en el diálogo si se desea).
-- [ ] Pantalla de detalle del clima (sensación térmica, viento, prob. lluvia) y fase lunar.
-- [ ] Accesibilidad: revisar contraste, roles ARIA del slider y del diálogo, tamaños de toque; probar en Android real (Chrome) e iOS Safari.
-- [ ] Optimizar batería: pausar rAF cuando no está visible (ya), reducir fps en `prefers-reduced-motion`, revisar coste por frame en móvil.
-- [ ] Pruebas E2E automatizadas (Playwright) y lint (eslint/prettier opcional sin añadir build).
+- [ ] “Install app” button/prompt (`beforeinstallprompt`) and iOS guide (Share → Add to Home Screen).
+- [ ] New SW version prompt (“Update”) and controlled reload.
+- [ ] Export/import settings (JSON) and reset location only.
+- [ ] Units: optional °F; 12/24 h clock already exists in config (add a control in the dialog if desired).
+- [ ] Weather detail screen (feels-like temp, wind, rain prob.) and moon phase.
+- [ ] Accessibility: review contrast, ARIA roles for the slider and dialog, touch sizes; test on real Android (Chrome) and iOS Safari.
+- [ ] Optimize battery: pause rAF when not visible (already), reduce fps with `prefers-reduced-motion`, review per-frame cost on mobile.
+- [ ] Automated E2E tests (Playwright) and lint (eslint/prettier optional without adding a build).
 
-## Fase 4 — Publicación
+## Phase 4 — Publishing
 
-- [ ] Crear repo GitHub `clima-pomodoro-pwa`, push, activar Pages con GitHub Actions y verificar en `https://<usuario>.github.io/clima-pomodoro-pwa/` (HTTPS, SW, instalación en Android).
-- [ ] (Opcional) Publicar en Play Store vía Bubblewrap/TWA.
+- [ ] GitHub repo `arodu/pomodoro-weather` linked and pushed; enable Pages with GitHub Actions and verify at `https://arodu.github.io/pomodoro-weather/` (HTTPS, SW, installation on Android).
+- [ ] (Optional) Publish to Play Store via Bubblewrap/TWA.

@@ -1,4 +1,4 @@
-// Clima Pomodoro PWA: orquestación de UI, clima, ubicación/viaje, pomodoro y escena.
+// Weather Pomodoro PWA: UI orchestration, weather, location/travel, pomodoro and scene.
 
 import {
   loadConfig, saveConfig, sanitizeConfig, clearStoredConfig, defaultConfig,
@@ -46,7 +46,7 @@ let renderer = null;
 let timer = null;
 let previewPseudo = null;
 let scrubbing = false;
-let pendingLocation; // undefined = sin cambio; objeto = elegido en el diálogo
+let pendingLocation; // undefined = no change; object = chosen in the dialog
 let fetchInFlight = null;
 let fetchInFlightKey = "";
 let fetchSeq = 0;
@@ -62,7 +62,7 @@ let lastFrameTs = 0;
 const REFRESH_CHECK_MS = 20000;
 const TRAVEL_CHECK_GAP_MS = 15 * 60 * 1000;
 
-// ---------------------------------------------------------------- utilidades UI
+// ---------------------------------------------------------------- UI helpers
 function toast(msg, ms = 2600) {
   els.toast.textContent = msg;
   els.toast.hidden = false;
@@ -79,7 +79,7 @@ function effectiveLocation() {
 }
 
 function locationLabel(loc) {
-  if (!loc) return "Sin ubicación";
+  if (!loc) return "No location";
   return loc.country ? `${loc.name}, ${loc.country}` : loc.name;
 }
 
@@ -87,7 +87,7 @@ function locCoordsKey(loc) {
   return loc ? `${Number(loc.latitude).toFixed(3)},${Number(loc.longitude).toFixed(3)}` : "";
 }
 
-// -------------------------------------------------------------------- tema
+// -------------------------------------------------------------------- theme
 function accentColor(key) {
   return config.colors[key] || "#f6ecd2";
 }
@@ -114,7 +114,7 @@ function ensureAudio() {
       if (AC) audioCtx = new AC();
     }
     if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
-  } catch { /* sin audio */ }
+  } catch { /* no audio */ }
 }
 
 function playChime(volume = 0.7) {
@@ -135,33 +135,33 @@ function playChime(volume = 0.7) {
       osc.start(t0 + delay);
       osc.stop(t0 + delay + 0.55);
     }
-  } catch { /* silencioso */ }
+  } catch { /* silent */ }
 }
 
 function handleAlert(kind) {
   const isWork = kind === "work_finished";
-  const body = isWork ? "¡Tiempo de trabajo terminado! Tómate un descanso." : "¡Descanso terminado! A trabajar.";
+  const body = isWork ? "Work session finished! Take a break." : "Break finished! Back to work.";
   if (config.notifications.enabled && "Notification" in window && Notification.permission === "granted") {
     try {
       new Notification("Pomodoro", { body, icon: "./assets/icon-192.png", tag: "clima-pomodoro" });
-    } catch { /* algunos navegadores exigen SW; se ignora */ }
+    } catch { /* some browsers require a SW; ignore */ }
   }
   if (config.sounds.enabled) playChime(config.sounds.volume);
-  toast(isWork ? "Trabajo terminado · descanso" : "Descanso terminado");
+  toast(isWork ? "Work finished · break" : "Break finished");
 }
 
-// ------------------------------------------------------------------ clima
+// ------------------------------------------------------------------ weather
 async function refreshWeather(force = false) {
   const loc = effectiveLocation();
   const key = locCoordsKey(loc);
-  // Reutiliza la petición en curso solo si es para la misma ubicación y no se fuerza.
+  // Reuse the in-flight request only if it targets the same location and force is false.
   if (fetchInFlight && !force && fetchInFlightKey === key) return fetchInFlight;
   const seq = ++fetchSeq;
   fetchInFlightKey = key;
   const run = (async () => {
     try {
       const st = await fetchForecast(loc);
-      if (seq !== fetchSeq) return; // respuesta obsoleta: cambió la ubicación o hay otra petición
+      if (seq !== fetchSeq) return; // stale response: location changed or a newer request exists
       weatherState = st;
       saveWeatherCache(st, loc);
       lastFetchAt = Date.now();
@@ -173,10 +173,10 @@ async function refreshWeather(force = false) {
       const cached = loadWeatherCache(loc);
       if (cached) {
         weatherState = cached;
-        els.offlineBadge.textContent = "Sin conexión · datos guardados";
+        els.offlineBadge.textContent = "Offline · cached data";
       } else {
         if (!weatherState || !weatherState.fetchedOk) weatherState = fallbackState(loc);
-        els.offlineBadge.textContent = "Sin conexión";
+        els.offlineBadge.textContent = "Offline";
       }
       els.offlineBadge.hidden = false;
       updateLabelsNow();
@@ -198,21 +198,21 @@ function scheduleRefreshCheck() {
   }, REFRESH_CHECK_MS);
 }
 
-// -------------------------------------------------------------- geolocalización
+// -------------------------------------------------------------- geolocation
 function getGpsPosition({ timeout = 10000, maximumAge = 300000 } = {}) {
   return new Promise((resolve, reject) => {
     if (!("geolocation" in navigator)) {
-      reject(new Error("Geolocalización no disponible en este navegador"));
+      reject(new Error("Geolocation is not available in this browser"));
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
       (err) => {
         const msg = err && err.code === 1
-          ? "Permiso de ubicación denegado. Puedes elegir una ciudad manualmente."
+          ? "Location permission denied. You can choose a city manually."
           : err && err.code === 3
-            ? "Tiempo agotado obteniendo la ubicación."
-            : "No se pudo obtener la ubicación.";
+            ? "Timed out while getting your location."
+            : "Could not get your location.";
         reject(new Error(msg));
       },
       { enableHighAccuracy: false, timeout, maximumAge }
@@ -230,14 +230,14 @@ async function geolocationPermission() {
     if (navigator.permissions && navigator.permissions.query) {
       return (await navigator.permissions.query({ name: "geolocation" })).state;
     }
-  } catch { /* sin Permissions API */ }
+  } catch { /* no Permissions API */ }
   return "prompt";
 }
 
-// Comprueba si el usuario viajó y actualiza la ubicación sola.
-// Solo automático si el permiso de geolocalización YA está concedido: nunca
-// pide permiso aquí (para elegir GPS está el onboarding y el diálogo).
-// `force` solo salta el límite de 15 min entre comprobaciones.
+// Checks whether the user travelled and updates the location automatically.
+// Only automatic if the geolocation permission is ALREADY granted: never
+// asks for permission here (use onboarding or the dialog to pick GPS).
+// `force` only skips the 15 min limit between checks.
 async function maybeTravelCheck(force = false) {
   if (!config.followLocation || !config.location) return;
   const now = Date.now();
@@ -250,11 +250,11 @@ async function maybeTravelCheck(force = false) {
     const loc = await reverseGeocode(coords.latitude, coords.longitude);
     if (locCoordsKey(loc) === locCoordsKey(config.location)) return;
     config = saveConfig({ ...config, location: loc });
-    toast(`Ubicación actualizada: ${loc.name}`, 3200);
+    toast(`Location updated: ${loc.name}`, 3200);
     weatherState = loadWeatherCache(loc) || fallbackState(loc);
     updateLabelsNow();
     refreshWeather(true);
-  } catch { /* silencioso: no molestar si no hay GPS/permiso */ }
+  } catch { /* silent: do not bother if GPS/permission is unavailable */ }
 }
 
 async function applyLocationChoice(loc, { showToast = true } = {}) {
@@ -263,7 +263,7 @@ async function applyLocationChoice(loc, { showToast = true } = {}) {
   weatherState = loadWeatherCache(loc) || fallbackState(loc);
   barSignature = "";
   updateLabelsNow();
-  if (showToast) toast(`Ubicación: ${loc.name}`);
+  if (showToast) toast(`Location: ${loc.name}`);
   await refreshWeather(true);
 }
 
@@ -274,13 +274,13 @@ function bindSearch(input, btn, results, onPick) {
     const q = input.value.trim();
     if (q.length < 2) return;
     const my = ++seq;
-    results.innerHTML = '<p class="msg">Buscando…</p>';
+    results.innerHTML = '<p class="msg">Searching…</p>';
     try {
       const list = await geocodeCity(q);
       if (my !== seq) return;
       results.innerHTML = "";
       if (!list.length) {
-        results.innerHTML = '<p class="msg">Sin resultados. Prueba con otro nombre.</p>';
+        results.innerHTML = '<p class="msg">No results. Try another name.</p>';
         return;
       }
       for (const r of list.slice(0, 5)) {
@@ -292,7 +292,7 @@ function bindSearch(input, btn, results, onPick) {
         results.appendChild(b);
       }
     } catch {
-      if (my === seq) results.innerHTML = '<p class="msg error">No se pudo buscar. Revisa tu conexión.</p>';
+      if (my === seq) results.innerHTML = '<p class="msg error">Search failed. Check your connection.</p>';
     }
   }
   btn.addEventListener("click", run);
@@ -316,14 +316,14 @@ function initOnboarding() {
   els.obUseGps.addEventListener("click", async () => {
     els.obUseGps.disabled = true;
     els.obMsg.className = "msg";
-    els.obMsg.textContent = "Obteniendo ubicación…";
+    els.obMsg.textContent = "Getting location…";
     try {
       const loc = await getGpsLocation();
       els.obMsg.textContent = "";
       await applyLocationChoice(loc);
     } catch (err) {
       els.obMsg.className = "msg error";
-      els.obMsg.textContent = err.message || "No se pudo obtener la ubicación.";
+      els.obMsg.textContent = err.message || "Could not get your location.";
     } finally {
       els.obUseGps.disabled = false;
     }
@@ -371,7 +371,7 @@ function updateNotifMsg() {
     return;
   }
   const p = Notification.permission;
-  els.notifMsg.textContent = p === "granted" ? "Permiso concedido" : p === "denied" ? "Permiso denegado (cámbialo en el navegador)" : "Sin permiso todavía";
+  els.notifMsg.textContent = p === "granted" ? "Permission granted" : p === "denied" ? "Permission denied (change it in your browser)" : "No permission yet";
 }
 
 function openSettings() {
@@ -393,7 +393,7 @@ function bindSettings() {
   bindSearch(els.locSearch, els.locSearchBtn, els.locResults, (r) => {
     pendingLocation = cityFromGeo(r);
     els.locCurrent.textContent = locationLabel(pendingLocation);
-    els.gpsMsg.textContent = "Ciudad seleccionada (pulsa Guardar)";
+    els.gpsMsg.textContent = "City selected (press Save)";
     els.locSearch.value = "";
     els.locResults.innerHTML = "";
   });
@@ -401,21 +401,21 @@ function bindSettings() {
   els.setGpsBtn.addEventListener("click", async () => {
     els.setGpsBtn.disabled = true;
     els.gpsMsg.className = "msg";
-    els.gpsMsg.textContent = "Obteniendo ubicación…";
+    els.gpsMsg.textContent = "Getting location…";
     try {
       pendingLocation = await getGpsLocation();
       els.locCurrent.textContent = locationLabel(pendingLocation);
-      els.gpsMsg.textContent = "Ubicación detectada (pulsa Guardar)";
+      els.gpsMsg.textContent = "Location detected (press Save)";
     } catch (err) {
       els.gpsMsg.className = "msg error";
-      els.gpsMsg.textContent = err.message || "No se pudo obtener la ubicación.";
+      els.gpsMsg.textContent = err.message || "Could not get your location.";
     } finally {
       els.setGpsBtn.disabled = false;
     }
   });
 
   els.testSoundBtn.addEventListener("click", () => playChime(Number(els.soundVolume.value) || 0.7));
-  els.soundVolume.addEventListener("input", () => { /* se aplica al guardar; el test usa el valor actual */ });
+  els.soundVolume.addEventListener("input", () => { /* applied on save; the test uses the current value */ });
 
   els.notifPermBtn.addEventListener("click", async () => {
     if (!("Notification" in window)) { updateNotifMsg(); return; }
@@ -428,12 +428,12 @@ function bindSettings() {
 
   els.clearWeatherBtn.addEventListener("click", () => {
     try { localStorage.removeItem(WEATHER_CACHE_KEY); } catch { /* */ }
-    toast("Caché de clima borrada");
+    toast("Weather cache cleared");
     refreshWeather(true);
   });
 
   els.resetConfigBtn.addEventListener("click", () => {
-    if (!window.confirm("¿Restablecer toda la configuración? Se borrará también la ubicación guardada.")) return;
+    if (!window.confirm("Reset all settings? Your saved location will also be deleted.")) return;
     clearStoredConfig();
     config = defaultConfig();
     timer.setConfig(config);
@@ -446,7 +446,7 @@ function bindSettings() {
     els.onboarding.hidden = false;
     updateLabelsNow();
     refreshWeather(true);
-    toast("Configuración restablecida");
+    toast("Settings reset");
   });
 
   els.form.addEventListener("submit", (e) => {
@@ -493,7 +493,7 @@ function bindSettings() {
         els.onboarding.hidden = false;
       }
     }
-    toast("Configuración guardada");
+    toast("Settings saved");
   });
 }
 
@@ -551,7 +551,7 @@ function updateHUD(ctx, nowMs) {
   setText(els.condition, ctx.text);
   setText(els.date, formatCityDate(nowP));
 
-  // Temperatura grande o cronómetro
+  // Large temperature or countdown timer
   if (active) {
     els.tempWrap.classList.add("timer-active");
     setText(els.temp, timer.timeTextAt(nowMs));
@@ -560,16 +560,16 @@ function updateHUD(ctx, nowMs) {
     setText(els.temp, `${Math.round(ctx.temp)}°`);
   }
 
-  // Etiqueta inferior
+  // Bottom label
   if (active) {
     const paused = timer.paused && !timer.running;
     els.timerLabel.classList.add("accent");
-    setText(els.timerLabel, paused ? "En pausa" : timer.modeLabel);
+    setText(els.timerLabel, paused ? "Paused" : timer.modeLabel);
     els.modeChip.hidden = paused;
     if (!paused) {
       const total = Math.max(1, timer.config.longBreakInterval || 4);
       const done = timer.mode === "work" ? (timer.completedWork % total) + 1 : null;
-      setText(els.modeChip, done ? `Trabajo ${done}/${total}` : timer.modeLabel);
+      setText(els.modeChip, done ? `Work ${done}/${total}` : timer.modeLabel);
     }
   } else {
     els.timerLabel.classList.remove("accent");
@@ -577,7 +577,7 @@ function updateHUD(ctx, nowMs) {
     els.modeChip.hidden = true;
   }
 
-  // Botones
+  // Buttons
   const running = timer.running && !timer.paused;
   els.iconPlay.hidden = running;
   els.iconPause.hidden = !running;
@@ -598,7 +598,7 @@ function updateHUD(ctx, nowMs) {
     els.timeline.style.setProperty("--fill", `${pct}%`);
     if (previewPseudo !== null) {
       els.statusPill.hidden = false;
-      setText(els.statusPill, `Vista previa · ${formatCityTime(nowP, { hour12: config.display.hour12 })}`);
+      setText(els.statusPill, `Preview · ${formatCityTime(nowP, { hour12: config.display.hour12 })}`);
     } else {
       els.statusPill.hidden = true;
     }
@@ -608,7 +608,7 @@ function updateHUD(ctx, nowMs) {
   updateBars(ctx, refHour);
 }
 
-// ------------------------------------------------------------------- eventos
+// ------------------------------------------------------------------- events
 function bindHUD() {
   els.btnPlay.addEventListener("click", () => {
     ensureAudio();
@@ -665,15 +665,15 @@ function bindHUD() {
   els.timeline.addEventListener("input", updatePreview);
   els.timeline.addEventListener("change", () => {
     updatePreview();
-    // Con puntero, soltar termina la vista previa; con teclado se mantiene unos segundos.
+    // With a pointer, releasing ends the preview; with the keyboard it stays a few seconds.
     if (keyboardScrub) scheduleEndScrub();
     else endScrub();
   });
   els.timeline.addEventListener("pointerup", endScrub);
   els.timeline.addEventListener("pointercancel", endScrub);
   els.timeline.addEventListener("blur", endScrub);
-  // Teclado: input y change se disparan por cada pulsación; la vista previa se
-  // mantiene hasta 2.6 s sin teclas (o con Escape / al perder el foco).
+  // Keyboard: input and change fire on every key press; the preview stays
+  // for up to 2.6 s without keys (or until Escape / losing focus).
   els.timeline.addEventListener("keydown", (e) => {
     if (timer.active) return;
     if (e.key === "Escape") { endScrub(); return; }
@@ -690,7 +690,7 @@ function onVisibility() {
 function bindGlobal() {
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("online", () => { refreshWeather(); });
-  window.addEventListener("offline", () => { els.offlineBadge.textContent = "Sin conexión"; els.offlineBadge.hidden = false; });
+  window.addEventListener("offline", () => { els.offlineBadge.textContent = "Offline"; els.offlineBadge.hidden = false; });
   els.dialog.addEventListener("click", (e) => { if (e.target === els.dialog) closeSettings(); });
   let resizeTimer = null;
   window.addEventListener("resize", () => {
@@ -702,8 +702,8 @@ function bindGlobal() {
   });
 }
 
-// Ajusta la altura lógica de la escena al alto real del contenedor para que el
-// encuadre (cielo / Los Morros / lago / primer plano) quepa sin recortes raros.
+// Fits the scene's logical height to the container's real height so the
+// framing (sky / Los Morros / lake / foreground) fits without odd crops.
 function fitRenderer() {
   const app = document.getElementById("app");
   const w = app ? app.clientWidth : 0, h = app ? app.clientHeight : 0;
@@ -714,8 +714,8 @@ function fitRenderer() {
 }
 
 // ------------------------------------------------------------- frame loop
-// tick del pomodoro idempotente: se llama desde el loop rAF y también desde un
-// intervalo para que las alarmas suenen aunque la pestaña esté en segundo plano.
+// Idempotent pomodoro tick: called from the rAF loop and from an interval
+// so alarms fire even when the tab is in the background.
 function tickPomodoro(nowMs) {
   const alert = timer.tick(nowMs);
   if (alert) handleAlert(alert.kind);
@@ -741,11 +741,11 @@ function frame(ts) {
   updateHUD(ctx, nowMs);
 }
 
-// ------------------------------------------------------------------ inicio
+// ------------------------------------------------------------------ startup
 function registerSW() {
   if (!("serviceWorker" in navigator)) return;
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => { /* sin SW: la app sigue funcionando */ });
+    navigator.serviceWorker.register("./sw.js").catch(() => { /* no SW: the app keeps working */ });
   });
 }
 

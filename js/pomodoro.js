@@ -1,10 +1,10 @@
-// Temporizador Pomodoro basado en timestamps (robusto ante pestañas en segundo
-// plano y suspensión del móvil). Módulo puro, testeable con Node.
+// Timestamp-based Pomodoro timer (robust against background tabs and phone
+// suspension). Pure module, testable with Node.
 
 export const MODE_LABELS = {
-  work: "Trabajo",
-  break: "Descanso",
-  longBreak: "Descanso largo",
+  work: "Work",
+  break: "Break",
+  longBreak: "Long break",
 };
 
 export const ACCENT_KEYS = {
@@ -47,7 +47,7 @@ export class PomodoroTimer {
   _duration(mode) {
     const t = this.config.times || {};
     const mins = mode === "work" ? t.work : mode === "longBreak" ? t.longBreak : t.break;
-    return Math.max(10, Math.round(Number(mins) * 60)); // segundos
+    return Math.max(10, Math.round(Number(mins) * 60)); // seconds
   }
 
   _nowSeconds(nowMs = Date.now()) {
@@ -92,7 +92,7 @@ export class PomodoroTimer {
     this.deadline = null;
   }
 
-  // Devuelve {kind} si termina una fase en este tick, o null.
+  // Returns {kind} if a phase finishes on this tick, or null.
   tick(nowMs = Date.now()) {
     if (!this.running || this.deadline === null) return null;
     const nowS = this._nowSeconds(nowMs);
@@ -110,8 +110,8 @@ export class PomodoroTimer {
       this.remaining = this.duration;
       if (this.config.autoStartBreak) {
         this.running = true;
-        // Conserva el calendario: el descanso cuenta desde que terminó el trabajo,
-        // no desde que nos enteramos (pestaña en segundo plano / tick tardío).
+        // Keep the schedule: the break counts from when work ended,
+        // not from when we noticed (background tab / late tick).
         this.deadline = this.deadline + this.remaining;
       } else {
         this.running = false;
@@ -127,7 +127,7 @@ export class PomodoroTimer {
         this.running = true;
         this.deadline = this.deadline + this.remaining;
       } else {
-        // Vuelve a trabajo en espera (idle)
+        // Back to work, waiting (idle)
         this.mode = "work";
         this.running = false;
         this.paused = false;
@@ -148,7 +148,7 @@ export class PomodoroTimer {
     return Math.max(0, this.remaining);
   }
 
-  // remaining a un instante dado (sin depender del reloj global)
+  // remaining at a given instant (without depending on the global clock)
   remainingAt(nowMs = Date.now()) {
     if (this.running && this.deadline !== null) {
       return Math.max(0, this.deadline - nowMs / 1000);

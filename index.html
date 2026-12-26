@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
-  <title>Clima Pomodoro · Los Morros de San Juan</title>
-  <meta name="description" content="Widget de clima, pomodoro y paisaje pixel-art hi-bit de Los Morros de San Juan. Instalable como PWA.">
+  <title>Weather Pomodoro · Los Morros de San Juan</title>
+  <meta name="description" content="Weather, pomodoro and hi-bit pixel-art landscape of Los Morros de San Juan. Installable as a PWA.">
   <meta name="theme-color" content="#0a2230">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="Clima Pomodoro">
+  <meta name="apple-mobile-web-app-title" content="Weather Pomodoro">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png">
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
@@ -17,18 +17,18 @@
   <link rel="stylesheet" href="./css/app.css">
 </head>
 <body>
-  <main id="app" aria-label="Clima Pomodoro">
-    <canvas id="scene" width="240" height="520" aria-label="Escena de Los Morros de San Juan"></canvas>
+  <main id="app" aria-label="Weather Pomodoro">
+    <canvas id="scene" width="240" height="520" aria-label="Scene of Los Morros de San Juan"></canvas>
 
-    <!-- Cabecera superpuesta -->
+    <!-- Top overlay header -->
     <header class="hud-top">
       <div class="place">
         <h1 id="city">San Juan de los Morros</h1>
-        <p id="condition">Cargando clima…</p>
+        <p id="condition">Loading weather…</p>
         <p id="date">—</p>
       </div>
       <div class="top-right">
-        <button id="settingsBtn" class="icon-btn" type="button" aria-label="Configuración" title="Configuración">
+        <button id="settingsBtn" class="icon-btn" type="button" aria-label="Settings" title="Settings">
           <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 8.5A3.5 3.5 0 1 0 12 15.5 3.5 3.5 0 0 0 12 8.5Zm0 5.2A1.7 1.7 0 1 1 12 10.3 1.7 1.7 0 0 1 12 13.7Zm8.6-1.1-.1-1.2.1-1.2-2-.5a6 6 0 0 0-.7-1.7l1.1-1.7-1.7-1.7-1.7 1.1a6 6 0 0 0-1.7-.7l-.5-2h-2.4l-.5 2a6 6 0 0 0-1.7.7L7.1 5.1 5.4 6.8l1.1 1.7a6 6 0 0 0-.7 1.7l-2 .5.1 1.2-.1 1.2 2 .5a6 6 0 0 0 .7 1.7l-1.1 1.7 1.7 1.7 1.7-1.1a6 6 0 0 0 1.7.7l.5 2h2.4l.5-2a6 6 0 0 0 1.7-.7l1.7 1.1 1.7-1.7-1.1-1.7a6 6 0 0 0 .7-1.7l2-.5Z"/></svg>
         </button>
         <div id="tempWrap" class="temp-wrap">
@@ -38,44 +38,44 @@
     </header>
 
     <div id="statusPill" class="status-pill" hidden></div>
-    <div id="offlineBadge" class="offline-badge" hidden>Sin conexión · datos guardados</div>
+    <div id="offlineBadge" class="offline-badge" hidden>Offline · cached data</div>
 
-    <!-- Onboarding de ubicación (primera vez) -->
+    <!-- Location onboarding (first launch) -->
     <section id="onboarding" class="sheet-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="obTitle">
       <div class="sheet card">
-        <h2 id="obTitle">¿Dónde estás?</h2>
-        <p class="muted">Usaremos tu ubicación para el clima y la escena. Si viajas, podremos actualizarla automáticamente. Puedes cambiarla cuando quieras en Configuración.</p>
-        <button id="obUseGps" class="btn primary" type="button">Usar mi ubicación</button>
-        <button id="obUseDefault" class="btn ghost" type="button">Usar San Juan de los Morros</button>
-        <div class="divider"><span>o elige una ciudad</span></div>
+        <h2 id="obTitle">Where are you?</h2>
+        <p class="muted">We'll use your location for the weather and the scene. If you travel, we can update it automatically. You can change it anytime in Settings.</p>
+        <button id="obUseGps" class="btn primary" type="button">Use my location</button>
+        <button id="obUseDefault" class="btn ghost" type="button">Use San Juan de los Morros</button>
+        <div class="divider"><span>or pick a city</span></div>
         <div class="search-row">
-          <input id="obSearch" type="search" placeholder="Ej: Caracas, Madrid, Bogotá…" autocomplete="off" enterkeyhint="search">
-          <button id="obSearchBtn" class="btn small" type="button">Buscar</button>
+          <input id="obSearch" type="search" placeholder="e.g. Caracas, Madrid, Bogotá…" autocomplete="off" enterkeyhint="search">
+          <button id="obSearchBtn" class="btn small" type="button">Search</button>
         </div>
         <div id="obResults" class="results" aria-live="polite"></div>
         <p id="obMsg" class="msg" aria-live="polite"></p>
       </div>
     </section>
 
-    <!-- HUD inferior -->
-    <section id="hud" class="hud-bottom" aria-label="Controles">
+    <!-- Bottom HUD -->
+    <section id="hud" class="hud-bottom" aria-label="Controls">
       <div class="hud-row timer-row">
         <div class="timer-left">
           <span id="timerLabel" class="timer-label">--:--</span>
-          <span id="modeChip" class="mode-chip" hidden>Trabajo</span>
+          <span id="modeChip" class="mode-chip" hidden>Work</span>
         </div>
         <div class="controls">
-          <button id="btnPlay" class="ctrl-btn" type="button" aria-label="Iniciar o pausar pomodoro" title="Iniciar / pausar">
+          <button id="btnPlay" class="ctrl-btn" type="button" aria-label="Start or pause pomodoro" title="Start / pause">
             <svg id="iconPlay" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M7 5v14l12-7L7 5Z"/></svg>
             <svg id="iconPause" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" hidden><path fill="currentColor" d="M7 5h4v14H7V5Zm6 0h4v14h-4V5Z"/></svg>
           </button>
-          <button id="btnReset" class="ctrl-btn" type="button" aria-label="Reiniciar pomodoro" title="Reiniciar">
+          <button id="btnReset" class="ctrl-btn" type="button" aria-label="Reset pomodoro" title="Reset">
             <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 5a7 7 0 1 1-6.6 9.3l1.9-.6A5 5 0 1 0 12 7v3L7.5 6.2 12 2v3Z"/></svg>
           </button>
         </div>
       </div>
       <div class="timeline-wrap">
-        <input id="timeline" type="range" min="0" max="1439" step="1" value="0" aria-label="Línea de tiempo del día">
+        <input id="timeline" type="range" min="0" max="1439" step="1" value="0" aria-label="Day timeline">
       </div>
       <div id="bars" class="bars" aria-hidden="true"></div>
     </section>
@@ -83,29 +83,29 @@
     <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
   </main>
 
-  <!-- Configuración -->
+  <!-- Settings -->
   <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
     <form id="settingsForm" method="dialog" novalidate>
       <header class="dialog-head">
-        <h2 id="settingsTitle">Configuración</h2>
-        <button id="closeSettings" class="icon-btn" type="button" aria-label="Cerrar">✕</button>
+        <h2 id="settingsTitle">Settings</h2>
+        <button id="closeSettings" class="icon-btn" type="button" aria-label="Close">✕</button>
       </header>
 
       <div class="dialog-body">
         <section class="group">
-          <h3>Ubicación</h3>
+          <h3>Location</h3>
           <p id="locCurrent" class="loc-current">—</p>
           <div class="row wrap">
-            <button id="setGpsBtn" class="btn small primary" type="button">Usar mi ubicación</button>
+            <button id="setGpsBtn" class="btn small primary" type="button">Use my location</button>
             <span id="gpsMsg" class="msg"></span>
           </div>
           <div class="search-row">
-            <input id="locSearch" type="search" placeholder="Buscar ciudad…" autocomplete="off" enterkeyhint="search">
-            <button id="locSearchBtn" class="btn small" type="button">Buscar</button>
+            <input id="locSearch" type="search" placeholder="Search city…" autocomplete="off" enterkeyhint="search">
+            <button id="locSearchBtn" class="btn small" type="button">Search</button>
           </div>
           <div id="locResults" class="results" aria-live="polite"></div>
-          <label class="check"><input id="followLocation" type="checkbox"> Actualizar ubicación automáticamente si viajo (GPS)</label>
-          <label class="field-inline">Distancia mínima para cambiar (km)
+          <label class="check"><input id="followLocation" type="checkbox"> Automatically update location when I travel (GPS)</label>
+          <label class="field-inline">Minimum distance to update (km)
             <input id="travelKm" type="number" min="5" max="500" step="1" inputmode="numeric">
           </label>
         </section>
@@ -113,58 +113,58 @@
         <section class="group">
           <h3>Pomodoro</h3>
           <div class="grid3">
-            <label>Trabajo (min)<input id="workMin" type="number" min="1" max="180" step="1" inputmode="numeric"></label>
-            <label>Descanso (min)<input id="breakMin" type="number" min="1" max="90" step="1" inputmode="numeric"></label>
-            <label>Descanso largo (min)<input id="longBreakMin" type="number" min="1" max="120" step="1" inputmode="numeric"></label>
+            <label>Work (min)<input id="workMin" type="number" min="1" max="180" step="1" inputmode="numeric"></label>
+            <label>Break (min)<input id="breakMin" type="number" min="1" max="90" step="1" inputmode="numeric"></label>
+            <label>Long break (min)<input id="longBreakMin" type="number" min="1" max="120" step="1" inputmode="numeric"></label>
           </div>
-          <label class="field-inline">Descanso largo cada N trabajos
+          <label class="field-inline">Long break every N work sessions
             <input id="interval" type="number" min="1" max="12" step="1" inputmode="numeric">
           </label>
-          <label class="check"><input id="autoStartBreak" type="checkbox"> Iniciar descanso automáticamente</label>
-          <label class="check"><input id="autoStartWork" type="checkbox"> Iniciar siguiente trabajo automáticamente</label>
+          <label class="check"><input id="autoStartBreak" type="checkbox"> Start breaks automatically</label>
+          <label class="check"><input id="autoStartWork" type="checkbox"> Start next work session automatically</label>
         </section>
 
         <section class="group">
-          <h3>Sonido y notificaciones</h3>
-          <label class="check"><input id="soundsEnabled" type="checkbox"> Sonido al terminar una fase</label>
-          <label class="field-inline">Volumen <input id="soundVolume" type="range" min="0" max="1" step="0.05"></label>
+          <h3>Sound &amp; notifications</h3>
+          <label class="check"><input id="soundsEnabled" type="checkbox"> Sound when a phase ends</label>
+          <label class="field-inline">Volume <input id="soundVolume" type="range" min="0" max="1" step="0.05"></label>
           <div class="row wrap">
-            <button id="testSoundBtn" class="btn small" type="button">Probar sonido</button>
+            <button id="testSoundBtn" class="btn small" type="button">Test sound</button>
           </div>
-          <label class="check"><input id="notificationsEnabled" type="checkbox"> Notificaciones del navegador</label>
+          <label class="check"><input id="notificationsEnabled" type="checkbox"> Browser notifications</label>
           <div class="row wrap">
-            <button id="notifPermBtn" class="btn small" type="button">Permitir notificaciones</button>
+            <button id="notifPermBtn" class="btn small" type="button">Allow notifications</button>
             <span id="notifMsg" class="msg"></span>
           </div>
         </section>
 
         <section class="group">
-          <h3>Colores de acento</h3>
+          <h3>Accent colors</h3>
           <div class="colors-grid">
-            <label>Inactivo <input id="colorIdle" type="color"></label>
-            <label>Trabajo <input id="colorWork" type="color"></label>
-            <label>Descanso <input id="colorBreak" type="color"></label>
-            <label>Descanso largo <input id="colorLongBreak" type="color"></label>
-            <label>Pausa <input id="colorPaused" type="color"></label>
+            <label>Idle <input id="colorIdle" type="color"></label>
+            <label>Work <input id="colorWork" type="color"></label>
+            <label>Break <input id="colorBreak" type="color"></label>
+            <label>Long break <input id="colorLongBreak" type="color"></label>
+            <label>Paused <input id="colorPaused" type="color"></label>
           </div>
         </section>
 
         <section class="group">
-          <h3>Datos</h3>
-          <label class="field-inline">Actualizar clima cada (min)
+          <h3>Data</h3>
+          <label class="field-inline">Refresh weather every (min)
             <input id="refreshMin" type="number" min="5" max="120" step="1" inputmode="numeric">
           </label>
           <div class="row wrap">
-            <button id="clearWeatherBtn" class="btn small" type="button">Borrar caché de clima</button>
-            <button id="resetConfigBtn" class="btn small danger" type="button">Restablecer configuración</button>
+            <button id="clearWeatherBtn" class="btn small" type="button">Clear weather cache</button>
+            <button id="resetConfigBtn" class="btn small danger" type="button">Reset settings</button>
           </div>
-          <p class="muted small">Tu configuración se guarda solo en este navegador (localStorage). No hay servidor ni cuentas.</p>
+          <p class="muted small">Your settings are stored only in this browser (localStorage). No server, no accounts.</p>
         </section>
       </div>
 
       <footer class="dialog-foot">
-        <button id="cancelSettings" class="btn ghost" type="button">Cancelar</button>
-        <button id="saveSettings" class="btn primary" type="submit">Guardar</button>
+        <button id="cancelSettings" class="btn ghost" type="button">Cancel</button>
+        <button id="saveSettings" class="btn primary" type="submit">Save</button>
       </footer>
     </form>
   </dialog>

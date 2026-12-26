@@ -1,8 +1,8 @@
 {
-  "name": "Clima Pomodoro · Los Morros de San Juan",
-  "short_name": "Clima Pomodoro",
-  "description": "Widget de clima, pomodoro y paisaje pixel-art hi-bit de Los Morros de San Juan.",
-  "lang": "es",
+  "name": "Weather Pomodoro · Los Morros de San Juan",
+  "short_name": "Weather Pomodoro",
+  "description": "Weather, pomodoro and hi-bit pixel-art landscape widget of Los Morros de San Juan.",
+  "lang": "en",
   "dir": "ltr",
   "start_url": "./",
   "scope": "./",

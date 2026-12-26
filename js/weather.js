@@ -1,7 +1,7 @@
-// Clima: Open-Meteo (pronóstico, geocodificación, geocodificación inversa),
-// mapeos WMO idénticos a la app de escritorio, caché offline y utilidades de
-// tiempo "pseudo-UTC" (la hora local de la ciudad se representa como ms UTC
-// desplazados por utcOffsetSeconds; así no dependemos de la zona del navegador).
+// Weather: Open-Meteo (forecast, geocoding, reverse geocoding),
+// WMO mappings (scene parameters identical to the desktop app), offline cache
+// and "pseudo-UTC" time helpers (the city's local time is represented as ms
+// UTC shifted by utcOffsetSeconds, so we don't depend on the browser timezone).
 
 import { WEATHER_CACHE_KEY, DEFAULT_LOCATION } from "./config.js";
 
@@ -11,7 +11,7 @@ export const REVERSE_URL = "https://api.bigdatacloud.net/data/reverse-geocode-cl
 
 export const FALLBACK_TZ_NAME = "America/Caracas";
 
-// ------------------------------------------------------------------ tiempo
+// ------------------------------------------------------------------ time
 export function parseCityIso(iso) {
   if (!iso || typeof iso !== "string") return null;
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso);
@@ -59,8 +59,8 @@ export function formatCityTime(pseudoMs, { hour12 = false } = {}) {
   return suffix ? `${hh}:${mm} ${suffix}` : `${hh}:${mm}`;
 }
 
-const WEEKDAYS = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
-const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export function formatCityDate(pseudoMs) {
   const p = pseudoParts(pseudoMs);
@@ -71,33 +71,33 @@ export function monthOfPseudo(pseudoMs) {
   return pseudoParts(pseudoMs).month;
 }
 
-// --------------------------------------------------------------- WMO → arte
-// Idéntico a weather.py (escritorio)
+// --------------------------------------------------------------- WMO → art
+// Scene parameters are identical to weather.py (desktop); labels in English.
 export function describeWeather(code, isDay, hour) {
-  if (code === null || code === undefined) return "Sin datos";
+  if (code === null || code === undefined) return "No data";
   code = Number(code);
-  if (code === 0) return isDay ? "Despejado" : "Noche despejada";
-  if (code === 1) return isDay ? "Mayormente despejado" : "Noche clara";
-  if (code === 2) return "Parcialmente nublado";
-  if (code === 3) return "Nublado";
-  if (code === 45 || code === 48) return hour >= 5 && hour < 10 ? "Bruma matinal" : "Niebla";
-  if ([51, 53, 55].includes(code)) return "Llovizna";
-  if ([56, 57].includes(code)) return "Llovizna helada";
-  if (code === 61) return "Lluvia débil";
-  if (code === 63) return "Lluvia";
-  if (code === 65) return "Lluvia fuerte";
-  if ([66, 67].includes(code)) return "Lluvia helada";
-  if (code === 71) return "Nieve débil";
-  if (code === 73) return "Nieve";
-  if (code === 75) return "Nieve fuerte";
-  if (code === 77) return "Granos de nieve";
-  if (code === 80) return "Chubascos";
-  if (code === 81) return "Chubascos fuertes";
-  if (code === 82) return "Chubascos intensos";
-  if (code === 85) return "Chubascos de nieve";
-  if (code === 86) return "Chubascos de nieve fuertes";
-  if (code === 95) return "Tormenta";
-  if (code === 96 || code === 99) return "Tormenta con granizo";
+  if (code === 0) return isDay ? "Clear" : "Clear night";
+  if (code === 1) return isDay ? "Mainly clear" : "Mainly clear night";
+  if (code === 2) return "Partly cloudy";
+  if (code === 3) return "Overcast";
+  if (code === 45 || code === 48) return hour >= 5 && hour < 10 ? "Morning mist" : "Fog";
+  if ([51, 53, 55].includes(code)) return "Drizzle";
+  if ([56, 57].includes(code)) return "Freezing drizzle";
+  if (code === 61) return "Light rain";
+  if (code === 63) return "Rain";
+  if (code === 65) return "Heavy rain";
+  if ([66, 67].includes(code)) return "Freezing rain";
+  if (code === 71) return "Light snow";
+  if (code === 73) return "Snow";
+  if (code === 75) return "Heavy snow";
+  if (code === 77) return "Snow grains";
+  if (code === 80) return "Rain showers";
+  if (code === 81) return "Heavy rain showers";
+  if (code === 82) return "Violent rain showers";
+  if (code === 85) return "Snow showers";
+  if (code === 86) return "Heavy snow showers";
+  if (code === 95) return "Thunderstorm";
+  if (code === 96 || code === 99) return "Thunderstorm with hail";
   return "Variable";
 }
 
@@ -127,8 +127,8 @@ export function weatherConditions(code, cloudCoverPct, windKmh) {
   return c;
 }
 
-// Cobertura nubosa típica (%) de un código para una hora del pronóstico.
-// No usa la cobertura actual como mínimo (mejorado respecto al escritorio).
+// Typical cloud cover (%) for a forecast-hour code.
+// Doesn't use the current cover as a minimum (improvement over desktop).
 export function cloudForCode(code) {
   if (code === null || code === undefined) return 30;
   switch (Number(code)) {
@@ -141,8 +141,8 @@ export function cloudForCode(code) {
   }
 }
 
-// Estado de respaldo sin red: ciclo soleado con la zona horaria de la ciudad
-// (o del sistema si aún no se conoce), nunca UTC.
+// Offline fallback state: sunny cycle with the city timezone
+// (or the system one if unknown), never UTC.
 export function fallbackState(location, utcOffsetSeconds = null, tzName = "") {
   const loc = location || DEFAULT_LOCATION;
   let off = utcOffsetSeconds;
@@ -175,7 +175,7 @@ export function fallbackState(location, utcOffsetSeconds = null, tzName = "") {
     hourlyPrecipProb: new Array(24).fill(5),
     hourlyWind: new Array(24).fill(6),
     fetchedOk: false,
-    error: "Sin conexión",
+    error: "Offline",
     updatedAt: Date.now(),
     localDateISO: pseudoDateISO(nowP),
   };
@@ -183,7 +183,7 @@ export function fallbackState(location, utcOffsetSeconds = null, tzName = "") {
 
 // ------------------------------------------------------------------- HTTP
 async function fetchJson(url, params, { fetchImpl = globalThis.fetch, timeoutMs = 12000 } = {}) {
-  if (typeof fetchImpl !== "function") throw new Error("fetch no disponible");
+  if (typeof fetchImpl !== "function") throw new Error("fetch not available");
   const qs = new URLSearchParams(params).toString();
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -200,7 +200,7 @@ async function fetchJson(url, params, { fetchImpl = globalThis.fetch, timeoutMs 
 export async function geocodeCity(query, opts = {}) {
   const q = String(query || "").trim();
   if (q.length < 2) return [];
-  const data = await fetchJson(GEOCODE_URL, { name: q, count: 6, language: "es", format: "json" }, { timeoutMs: 7000, ...opts });
+  const data = await fetchJson(GEOCODE_URL, { name: q, count: 6, language: "en", format: "json" }, { timeoutMs: 7000, ...opts });
   return (data.results || []).map((r) => ({
     name: r.name,
     country: r.country || "",
@@ -217,12 +217,12 @@ export async function reverseGeocode(lat, lon, opts = {}) {
     const data = await fetchJson(REVERSE_URL, {
       latitude: Number(lat).toFixed(4),
       longitude: Number(lon).toFixed(4),
-      localityLanguage: "es",
+      localityLanguage: "en",
     }, { timeoutMs: 6000, ...opts });
     const name = data.city || data.locality || data.principalSubdivision || "";
     const country = data.countryName || "";
     const countryCode = data.countryCode || "";
-    if (!name) throw new Error("sin nombre");
+    if (!name) throw new Error("no name");
     return {
       name,
       country,
@@ -331,7 +331,7 @@ export async function fetchForecast(location, opts = {}) {
   };
 }
 
-// -------------------------------------------------- caché offline (localStorage)
+// -------------------------------------------------- offline cache (localStorage)
 function getStorage(storage) {
   if (storage) return storage;
   try { return globalThis.localStorage || null; } catch { return null; }
@@ -348,7 +348,7 @@ export function saveWeatherCache(state, location, storage) {
       locationKey: locKey(location),
       state,
     }));
-  } catch { /* cuota */ }
+  } catch { /* quota */ }
 }
 
 export function loadWeatherCache(location, storage, nowMs = Date.now()) {
@@ -362,7 +362,7 @@ export function loadWeatherCache(location, storage, nowMs = Date.now()) {
     if (locKey(location) !== payload.locationKey) return null;
     const state = payload.state;
     const age = (nowMs - Number(payload.savedAt || 0)) / 1000;
-    if (age > 6 * 3600) return null; // caché viejo: se usa respaldo, no datos de ayer
+    if (age > 6 * 3600) return null; // stale cache: use fallback, not yesterday's data
     const today = pseudoDateISO(cityNowPseudo(state, nowMs));
     if (state.localDateISO && state.localDateISO !== today) return null;
     state.fetchedOk = true;
@@ -373,9 +373,9 @@ export function loadWeatherCache(location, storage, nowMs = Date.now()) {
   }
 }
 
-// ---------------------------------------------------- contexto de render
-// Construye el "env" (hora/clima objetivo) para la hora real o para la vista
-// previa de la línea de tiempo (pseudo-ms de la ciudad).
+// ---------------------------------------------------- render context
+// Builds the "env" (target time/weather) for the real time or for the
+// timeline preview (city pseudo-ms).
 export function buildRenderContext(state, previewPseudoMs = null, nowMs = Date.now()) {
   const liveNow = cityNowPseudo(state, nowMs);
   const nowP = previewPseudoMs ?? liveNow;
@@ -427,7 +427,7 @@ export function buildRenderContext(state, previewPseudoMs = null, nowMs = Date.n
   };
 }
 
-// --------------------------------------------------------------- distancia
+// --------------------------------------------------------------- distance
 export function haversineKm(lat1, lon1, lat2, lon2) {
   const R = 6371.0;
   const toRad = (d) => (d * Math.PI) / 180;

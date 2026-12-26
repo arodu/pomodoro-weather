@@ -1,25 +1,25 @@
-// Motor de escena hi-bit VERTICAL (240x520 lógicos) para la PWA.
-// Porta la escena de escritorio (scene.py + landscapes/morros.py):
-//  - cielo por bandas planas con costuras ordered Bayer, sol/luna con fases, estrellas
-//  - nubes cel-shaded de base recta con ciclo de vida (entran desde el borde)
-//  - Los Morros completos cel-shaded, lomas, bruma Bayer y nieve en cumbres
-//  - arboleda izquierda, samán/ceiba/cují/araguaney/palmas, cabaña 3D, muelle y bote
-//  - lago con reflejo geométrico, línea de horizonte, columna de sol/luna, rizos y ondas
-//  - primer plano: promontorio, banco oscuro, palmas en silueta, juncos, eneas, aves
-//  - lluvia/nieve/niebla/relámpagos/granizo, arcoíris, estrellas fugaces, fuegos artificiales
-//  - transiciones suaves de clima y hora (nunca saltos; nubes entran desde el borde)
-// Regla: NUNCA mutar las paletas base.
+// VERTICAL hi-bit scene engine (240x520 logical pixels) for the PWA.
+// Ports the desktop scene (scene.py + landscapes/morros.py):
+//  - flat-band sky with ordered Bayer seams, phased sun/moon, stars
+//  - cel-shaded clouds with a flat base and lifecycle (enter from the edge)
+//  - complete cel-shaded Los Morros, hills, Bayer haze and summit snow
+//  - left grove, saman/ceiba/cuji/araguaney/palms, 3D cabin, dock and boat
+//  - lake with geometric reflection, horizon line, sun/moon column, ripples and waves
+//  - foreground: promontory, dark bank, silhouette palms, reeds, cattails, birds
+//  - rain/snow/fog/lightning/hail, rainbow, shooting stars, fireworks
+//  - smooth weather and time transitions (never jumps; clouds enter from the edge)
+// Rule: NEVER mutate the base palettes.
 
 import { buildPalettes, PALETTE_NAMES, PALETTE_KEYS, UNADJUSTED_KEYS, mix } from "./palettes.js";
 import { pseudoParts } from "./weather.js";
 
 export const VIEW_W = 240;
-export const VIEW_H = 520;      // altura lógica por defecto (~9:19.5); se adapta al alto real
-export const HORIZON_RATIO = 238 / 520; // línea de agua (~46 % de la altura, como el escritorio)
-export const BAND_RATIO = 420 / 520;    // fin del lago / banco del primer plano (~81 %)
+export const VIEW_H = 520;      // default logical height (~9:19.5); adapts to the real height
+export const HORIZON_RATIO = 238 / 520; // waterline (~46 % of height, like desktop)
+export const BAND_RATIO = 420 / 520;    // end of lake / foreground bank (~81 %)
 export const HORIZON = Math.round(VIEW_H * HORIZON_RATIO);
 export const BAND_TOP = Math.round(VIEW_H * BAND_RATIO);
-export const WATER_BOTTOM = BAND_TOP; // alias histórico
+export const WATER_BOTTOM = BAND_TOP; // legacy alias
 export const REF_W = 210;
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -34,7 +34,7 @@ const BAYER4 = [
 ].map((row) => row.map((v) => (v + 0.5) / 16));
 const bayerAt = (x, y) => BAYER4[y & 3][x & 3];
 
-// Mezclas lineales de paleta devolviendo siempre un array nuevo.
+// Linear palette blends that always return a new array.
 const mul = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
 const lin2 = (a, ka, b, kb) => [a[0] * ka + b[0] * kb, a[1] * ka + b[1] * kb, a[2] * ka + b[2] * kb];
 const lin3 = (a, ka, b, kb, c, kc) => [
@@ -43,7 +43,7 @@ const lin3 = (a, ka, b, kb, c, kc) => [
   a[2] * ka + b[2] * kb + c[2] * kc,
 ];
 
-// Hash determinista (para eventos y nubes)
+// Deterministic hash (for events and clouds)
 function hash32(str) {
   let h = 2166136261 >>> 0;
   for (let i = 0; i < str.length; i++) {
@@ -58,7 +58,7 @@ function rand01(seed) {
   t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
-// Generador determinista tipo mulberry32 (para colocación de props y planes del bote)
+// Deterministic mulberry32-style generator (for prop placement and boat plans)
 function makeRng(seed) {
   let s = seed >>> 0;
   return () => {
@@ -69,7 +69,7 @@ function makeRng(seed) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-// Ventana periódica determinista (como ambient.cycle_window del escritorio).
+// Deterministic periodic window (like desktop ambient.cycle_window).
 function cycleWindow(label, t, period, duration, chance, dateKey) {
   const cycle = Math.floor(t / period);
   const local = t - cycle * period;
@@ -87,15 +87,15 @@ export function moonPhaseFraction(utcMs) {
   return f < 0 ? f + 1 : f;
 }
 
-// Copia las paletas extra (claves _hex ya convertidas por buildPalettes)
+// Copy the extra palettes (hex keys already converted by buildPalettes)
 const BASE_PALETTES = buildPalettes();
 
 export class SceneRenderer {
   constructor(canvas, logicalHeight = VIEW_H) {
     this.canvas = canvas;
     this.W = VIEW_W;
-    // La altura lógica se adapta al alto real del contenedor (p. ej. móviles 16:9
-    // usan ~427 en vez de 520) para que el encuadre no recorte el primer plano.
+    // Logical height adapts to the container's real height (e.g. 16:9 phones
+    // use ~427 instead of 520) so the framing doesn't crop the foreground.
     this.H = clamp(Math.round(Number(logicalHeight) || VIEW_H), 420, 600);
     this.HOR = Math.round(this.H * HORIZON_RATIO);
     this.WB = Math.round(this.H * BAND_RATIO);
@@ -106,26 +106,26 @@ export class SceneRenderer {
     canvas.height = this.H;
     this.imageData = this.ctx.createImageData(this.W, this.H);
     this.data = this.imageData.data;
-    this.buf = new Float32Array(this.W * this.H * 3); // buffer RGB float (para reflejos)
+    this.buf = new Float32Array(this.W * this.H * 3); // float RGB buffer (for reflections)
     this.bandColor = [10, 34, 48];
 
     this.palettes = BASE_PALETTES;
     this.palNames = PALETTE_NAMES;
 
-    // Estado de transiciones
+    // Transition state
     this.smoothCond = null;
     this.smoothNow = null;
     this.lastT = null;
 
-    // Nubes
+    // Clouds
     this.clouds = [];
     this.cloudState = null;
 
-    // Plantillas de árboles (caché)
+    // Tree templates (cache)
     this.treeTemplates = new Map();
     this.cabinSmoke = null;
 
-    // Partículas / eventos deterministas
+    // Deterministic particles / events
     this._initStars();
     this._initClouds();
     this._initTerrain();
@@ -149,7 +149,7 @@ export class SceneRenderer {
     }
   }
 
-  // Nubes esculturales cel-shaded de base recta y lengüetas (porte de scene.py)
+  // Sculptural cel-shaded clouds with a flat base and tails (port of scene.py)
   _initClouds() {
     const r = makeRng(73);
     const s = this.S;
@@ -222,9 +222,9 @@ export class SceneRenderer {
           }
         }
       }
-      // Base horizontal recta: nada por debajo de baseY
+      // Straight horizontal base: nothing below baseY
       for (let y = baseY + 1; y < h; y++) for (let x = 0; x < w; x++) inside[y * w + x] = 0;
-      // Finas lengüetas horizontales en la base
+      // Thin horizontal tails at the base
       let lxEnd = -1, rxEnd = -1;
       for (let x = 0; x < w; x++) {
         if (inside[(baseY - 1) * w + x]) { if (lxEnd < 0) lxEnd = x; rxEnd = x; }
@@ -235,7 +235,7 @@ export class SceneRenderer {
         for (let x = tLeft; x <= rxEnd; x++) inside[baseY * w + x] = 1;
         if (r() < 0.65) for (let x = lxEnd; x <= tRight; x++) inside[baseY * w + x] = 1;
       }
-      // Recortar al bounding box real
+      // Crop to the real bounding box
       let y0 = h, y1 = -1, x0 = w, x1 = -1;
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
         if (inside[y * w + x]) { if (y < y0) y0 = y; if (y > y1) y1 = y; if (x < x0) x0 = x; if (x > x1) x1 = x; }
@@ -267,7 +267,7 @@ export class SceneRenderer {
     }
     this.cloudSprites = sprites;
     const n = sprites.length;
-    // (sprite, x0 lógica, y en px de cielo, velocidad)
+    // (sprite, logical x0, y in sky px, speed)
     const layout = [
       [3, 175.0, 40, 0.65],
       [0, 14.0, 35, 0.78],
@@ -284,7 +284,7 @@ export class SceneRenderer {
       x0: x0 * s,
       y: Math.round(y * skyScale),
       speed: sp * s,
-      // Velocidad de entrada desde el borde cuando la nube se forma
+      // Entry speed from the edge when the cloud forms
       enterSpeed: (26.0 + 2.5 * (idx % 4)) * s,
     }));
   }
@@ -292,7 +292,7 @@ export class SceneRenderer {
   _initTerrain() {
     const W = this.W, H = this.H, HOR = this.HOR, S = this.S, WB = this.WB;
     const px = (v) => Math.round(v * S);
-    // Control points (unidades lógicas de 210, igual que el escritorio)
+    // Control points (in 210 logical units, same as desktop)
     const farCtrl = [
       [0, 14], [8, 17], [16, 20], [24, 16], [34, 14], [48, 11],
       [88, 14], [104, 18], [118, 15], [190, 13], [202, 16], [210, 15],
@@ -322,7 +322,7 @@ export class SceneRenderer {
     const xs = new Float32Array(W);
     for (let x = 0; x < W; x++) xs[x] = (x + 0.5) / S;
 
-    // Capa lejana
+    // Far layer
     const farTop = new Int32Array(W);
     const farSlope = new Float32Array(W);
     const farH = new Float32Array(W);
@@ -350,7 +350,7 @@ export class SceneRenderer {
       midTop[x] = clamp(Math.round(HOR - clamp(h, 0, 61 * S)), Math.round(30 * S), HOR);
     }
 
-    // Colinas
+    // Hills
     const hb = new Float32Array(W), hf = new Float32Array(W);
     for (let x = 0; x < W; x++) {
       const xr = xs[x];
@@ -380,7 +380,7 @@ export class SceneRenderer {
       hfSlope[x] = -(hfC[xb] - hfC[xa]) / (2 * S);
     }
 
-    // Región de montañas+colinas
+    // Mountains+hills region
     let r0 = HOR;
     for (let x = 0; x < W; x++) r0 = Math.min(r0, farTop[x], midTop[x], hbTop[x], hfTop[x]);
     r0 = Math.max(0, r0 - 1);
@@ -407,12 +407,12 @@ export class SceneRenderer {
       }
     }
 
-    // Facetas de Los Morros (mismas aristas que el escritorio)
+    // Los Morros facets (same edges as desktop)
     const ridgeX = (x0, slopeV, amp, freq, ph, dy) => {
       const tri = Math.asin(Math.sin(dy * freq + ph)) * (2 / Math.PI);
       return x0 + slopeV * dy + amp * tri;
     };
-    // Vegetación y cumbres
+    // Vegetation and summits
     const vegLimit = new Float32Array(W);
     const capZone = new Uint8Array(size);
     for (let x = 0; x < W; x++) {
@@ -429,8 +429,8 @@ export class SceneRenderer {
       for (let x = 0; x < W; x++) {
         const idx = ry * W + x;
         if (farMask[idx]) {
-          const litL = farSlope[x] > 0 ? 16 : 17; // luz desde izquierda (mañana)
-          const litR = farSlope[x] < 0 ? 16 : 17; // luz desde derecha (tarde)
+          const litL = farSlope[x] > 0 ? 16 : 17; // light from the left (morning)
+          const litR = farSlope[x] < 0 ? 16 : 17; // light from the right (afternoon)
           tonesL[idx] = litL; tonesR[idx] = litR;
           continue;
         }
@@ -507,7 +507,7 @@ export class SceneRenderer {
       }
     }
 
-    // Mapa de bruma Bayer solo en la base de la montaña
+    // Bayer haze map only at the mountain base
     const hazeBand = 20 * S;
     const hazeMask = new Uint8Array(size);
     for (let y = r0; y < HOR; y++) {
@@ -519,7 +519,7 @@ export class SceneRenderer {
         if (midMask[idx] && hq * 0.78 > bayerAt(x, y)) hazeMask[idx] = 1;
       }
     }
-    // Profundidad de nieve por columna
+    // Snow depth per column
     const snowDepth = new Float32Array(W);
     for (let x = 0; x < W; x++) {
       const xr = xs[x];
@@ -527,7 +527,7 @@ export class SceneRenderer {
       snowDepth[x] = ((HOR - midTop[x]) / S) > 22 ? d : 0;
     }
 
-    // ---- Arboleda lejana izquierda (perfil continuo)
+    // ---- Left far grove (continuous profile)
     const farW = Math.min(W, px(44));
     const farTreelineH = new Float32Array(W);
     for (let x = 0; x < farW; x++) {
@@ -538,7 +538,7 @@ export class SceneRenderer {
     }
     const farPalms = [[px(11), px(10)], [px(26), px(9)]];
 
-    // ---- Primer plano: promontorio izquierdo y banco en silueta (como el escritorio)
+    // ---- Foreground: left promontory and silhouette bank (like desktop)
     const promTop = new Int32Array(W), fgTop = new Int32Array(W), waterLimitY = new Int32Array(W);
     for (let x = 0; x < W; x++) {
       const xr = xs[x];
@@ -552,7 +552,7 @@ export class SceneRenderer {
       waterLimitY[x] = Math.min(fgTop[x], x < px(52) ? promTop[x] : WB);
     }
 
-    // ---- Destellos horizontales y ondas de lluvia en el lago
+    // ---- Horizontal glints and rain ripples on the lake
     const rng2 = makeRng(104);
     this.ripples = [];
     for (let i = 0; i < 95; i++) {
@@ -586,13 +586,13 @@ export class SceneRenderer {
     const S = this.S, HOR = this.HOR, WB = this.WB, W = this.W, T = this.terrain;
     const r = makeRng(517);
 
-    // Árboles de la orilla derecha (samán, ceiba, cují y 1 araguaney junto a la cabaña)
+    // Right-shore trees (saman, ceiba, cuji and 1 araguaney next to the cabin)
     const rightTrees = [
       [163, 2, 22, "araguaney", 22],
-      [175, 2, 28, "samán", 23],
+      [175, 2, 28, "saman", 23],
       [185, 2, 33, "ceiba", 25],
-      [196, 3, 27, "samán", 27],
-      [206, 3, 20, "cují", 28],
+      [196, 3, 27, "saman", 27],
+      [206, 3, 20, "cuji", 28],
     ];
     this.midTrees = rightTrees.map(([tx, byOff, th, kind, sd]) => ({
       x: Math.round(tx * S),
@@ -602,10 +602,10 @@ export class SceneRenderer {
       phase: r() * Math.PI * 2,
       amp: 0.45 + r() * 0.33,
     }));
-    // Dos árboles detrás/izquierda de la cabaña
+    // Two trees behind/left of the cabin
     this.backTrees = [
-      { x: Math.round(128 * S), base: HOR - 1, h: Math.max(6, Math.round(15 * S)), kind: "samán", seed: 31, phase: 128 * 0.7, amp: 0.35 },
-      { x: Math.round(135 * S), base: HOR - 1, h: Math.max(6, Math.round(11 * S)), kind: "cují", seed: 32, phase: 135 * 0.7, amp: 0.35 },
+      { x: Math.round(128 * S), base: HOR - 1, h: Math.max(6, Math.round(15 * S)), kind: "saman", seed: 31, phase: 128 * 0.7, amp: 0.35 },
+      { x: Math.round(135 * S), base: HOR - 1, h: Math.max(6, Math.round(11 * S)), kind: "cuji", seed: 32, phase: 135 * 0.7, amp: 0.35 },
     ];
     this.midPalms = [
       { x: Math.round(157 * S), base: HOR + Math.round(2 * S), h: Math.round(21 * S), lean: -3.0 * S, phase: 0.4, amp: 0.7 },
@@ -619,7 +619,7 @@ export class SceneRenderer {
       { x: Math.round(205 * S), base: T.fgTop[Math.min(W - 1, Math.round(205 * S))] + 2, h: Math.round(23 * S), lean: -5.0 * S, phase: 2.4, amp: 0.85 },
     ];
 
-    // Eneas (cattails) y briznas finas espaciadas a lo largo de la orilla
+    // Cattails and thin spaced blades along the shore
     const cattailSpecs = [
       [10, 23, -0.8], [15, 29, 0.5], [20, 20, 1.0], [25, 32, -0.4],
       [30, 24, 0.8], [36, 18, 1.2], [42, 14, -0.5],
@@ -652,7 +652,7 @@ export class SceneRenderer {
       });
     }
 
-    // Aves diurnas
+    // Daytime birds
     this.birds = [];
     for (let i = 0; i < 4; i++) {
       this.birds.push({
@@ -664,7 +664,7 @@ export class SceneRenderer {
       });
     }
 
-    // Luciérnagas nocturnas agrupadas entre los juncos de ambas orillas
+    // Night fireflies grouped among the reeds on both shores
     const reedZones = [[8 * S, 46 * S], [168 * S, 203 * S], [54 * S, 156 * S]];
     this.fireflies = [];
     for (let idx = 0; idx < 16; idx++) {
@@ -684,7 +684,7 @@ export class SceneRenderer {
   _initParticles() {
     const r = makeRng(909);
     const S = this.S, W = this.W, WB = this.WB;
-    // Lluvia: gotas largas y nítidas (densidad continua desde 0)
+    // Rain: long crisp drops (continuous density from 0)
     const nRain = Math.max(200, Math.round(180 * S));
     const stepLo = Math.max(4, Math.round(3.5 * S));
     const stepHi = Math.max(7, Math.round(7.5 * S));
@@ -699,7 +699,7 @@ export class SceneRenderer {
         slant: 0.18 + r() * 0.12,
       });
     }
-    // Nieve: copos suaves a la deriva
+    // Snow: soft drifting flakes
     const nSnow = Math.max(160, Math.round(145 * S));
     this.snowFlakes = [];
     for (let i = 0; i < nSnow; i++) {
@@ -716,8 +716,8 @@ export class SceneRenderer {
     }
   }
 
-  // ============================================================ TRANSICIONES
-  // Suaviza clima y hora (nunca reinicia ante saltos: todo cambio es transitorio).
+  // ============================================================ TRANSITIONS
+  // Smooths weather and time (never resets on jumps: every change is transient).
   _smooth(env, t) {
     const target = env.cond;
     if (!this.smoothCond) {
@@ -775,7 +775,7 @@ export class SceneRenderer {
       else if (elev < 0.58) pal = blend(P.golden, P.day, smoothstep((elev - 0.26) / 0.32));
       else { pal = {}; for (const k of PALETTE_KEYS) pal[k] = P.day[k].slice(); }
       const sunX = 20 * S + p * (W - 40 * S);
-      // Arco solar amplio por el cielo vertical (disco limpio, más grande al ras del horizonte)
+      // Wide sun arc through the vertical sky (clean disc, bigger at the horizon)
       const sunY = (HOR - 4 * S) - Math.pow(elev, 0.78) * (HOR * 0.69);
       const sunR = (9.6 + 5.2 * Math.pow(1 - elev, 2)) * S;
       sun = { x: sunX, y: sunY, elev, p, r: sunR };
@@ -797,7 +797,7 @@ export class SceneRenderer {
       nightW = smoothstep(edge);
       pal = blend(twi, P.night, nightW);
     }
-    // Luna
+    // Moon
     const utcNow = now - (env.utcOffsetSeconds || 0) * 1000;
     const phase = moonPhaseFraction(utcNow);
     const illum = 0.5 * (1 - Math.cos(2 * Math.PI * phase));
@@ -816,7 +816,7 @@ export class SceneRenderer {
     return { pal, sun, moon, nightW, daylight };
   }
 
-  // Ajuste de paleta continuo (idéntico al escritorio; devuelve SIEMPRE copias)
+  // Continuous palette adjustment (identical to desktop; ALWAYS returns copies)
   _adjustPalette(pal, cond, nightW, daylight) {
     const cloud = cond.cloud, rain = cond.rain, snow = cond.snow, fog = cond.fog;
     const bad = Math.max(cloud * 0.75, rain, fog * 0.7, snow * 0.7);
@@ -869,7 +869,7 @@ export class SceneRenderer {
   }
 
   // ================================================================ DRAW HELPERS
-  /** Escribe un píxel RGB en el buffer float principal */
+  /** Writes an RGB pixel into the main float buffer */
   _p(x, y, c) {
     if (x < 0 || y < 0 || x >= this.W || y >= this.H) return;
     const i = (y * this.W + x) * 3;
@@ -923,14 +923,14 @@ export class SceneRenderer {
     if (this.cur.sun) this._drawSun();
     if (this.cur.moon) this._drawMoon();
     this._drawClouds();
-    this._drawAmbient();            // estrellas fugaces, arcoíris, fuegos (sobre nubes, tras montañas)
+    this._drawAmbient();            // shooting stars, rainbow, fireworks (over clouds, behind mountains)
     this._drawMountains();
     this._drawShoreCabinTrees();
     this._drawWater();
     this._drawLakeProps();
     if (cond.fog > 0.02) this._drawFog();
-    this._drawWeatherParticles();   // humo + ondas de lluvia + lluvia/nieve/granizo/relámpago
-    this._drawForeground();         // promontorio, banco, palmas, juncos, aves, luciérnagas
+    this._drawWeatherParticles();   // smoke + rain ripples + rain/snow/hail/lightning
+    this._drawForeground();         // promontory, bank, palms, reeds, birds, fireflies
     this._flush();
   }
 
@@ -1116,7 +1116,7 @@ export class SceneRenderer {
     }
     const ramp = [cTop, cMid, cShd, cDep];
 
-    // Techo estratificado (revelado Bayer continuo desde cover 0.68)
+    // Stratified cloud deck (continuous Bayer reveal from cover 0.68)
     if (cover > 0.68) {
       const kDeck = clamp01((cover - 0.68) / 0.26);
       for (let y = 0; y < HOR; y++) {
@@ -1227,7 +1227,7 @@ export class SceneRenderer {
     }
   }
 
-  // ---------------------------------------------- trees (port de morros.py)
+  // ---------------------------------------------- trees (port of morros.py)
   _treeTemplate(kind, h, seed) {
     const key = `${kind}|${h}|${seed}`;
     const cached = this.treeTemplates.get(key);
@@ -1235,7 +1235,7 @@ export class SceneRenderer {
     let seedNum = 1000 + h * 37 + seed * 131;
     for (let i = 0; i < kind.length; i++) seedNum += kind.charCodeAt(i) * 17;
     const r = makeRng(seedNum);
-    const widthFactor = kind === "samán" || kind === "cují" ? 1.95 : 1.60;
+    const widthFactor = kind === "saman" || kind === "cuji" ? 1.95 : 1.60;
     const sw = Math.max(16, Math.round(h * widthFactor) + 10);
     const sh = h + 6;
     const ax = sw >> 1, ay = sh - 2;
@@ -1243,7 +1243,7 @@ export class SceneRenderer {
     const canopy = new Uint8Array(sh * sw);
     const clusters = [];
     let trunkFrac;
-    if (kind === "samán") {
+    if (kind === "saman") {
       for (let i = 0; i < 7; i++) {
         const u = i / 6;
         const dx = (u * 2 - 1) * h * 0.56 + (r() * 2 - 1) * 0.04 * h;
@@ -1263,7 +1263,7 @@ export class SceneRenderer {
       }
       clusters.push([0.0, -h * 0.78, h * 0.24, h * 0.19]);
       trunkFrac = 0.45;
-    } else if (kind === "cují") {
+    } else if (kind === "cuji") {
       for (let i = 0; i < 6; i++) {
         const u = i / 5;
         const dx = (u * 2 - 1) * h * 0.50;
@@ -1368,7 +1368,7 @@ export class SceneRenderer {
   _stampTree(tr, sunRight, t) {
     const { pal, cond } = this.cur;
     const S = this.S, w = this.W, H = this.H;
-    const kind = tr.kind || "samán";
+    const kind = tr.kind || "saman";
     const tmpl = this._treeTemplate(kind, Math.round(tr.h), tr.seed || 0);
     const { sw, sh, ax, ay } = tmpl;
     const ox = Math.round(tr.x) - ax;
@@ -1465,7 +1465,7 @@ export class SceneRenderer {
     const px = this.px;
     const sunRight = !!(sun && sun.p > 0.52);
 
-    // 1. Arboleda lejana izquierda en 3 tonos sólidos + 2 chaguaramos lejanos
+    // 1. Left far grove in 3 solid tones + 2 distant palms
     const farDark = lin2(pal.tree_dark, 0.52, pal.mtn_shadow, 0.48);
     const farMid = lin2(pal.tree_mid, 0.62, pal.mtn_mid, 0.38);
     const farHi = lin2(pal.tree_light, 0.48, pal.mtn_mid, 0.52);
@@ -1497,14 +1497,14 @@ export class SceneRenderer {
       }
     }
 
-    // 2. Orillas finas en el horizonte
+    // 2. Thin shorelines at the horizon
     this._rect(0, HOR - 1, px(43) - 1, HOR - 1, pal.tree_dark);
     this._rect(px(128), HOR - 1, W - 1, HOR, pal.tree_dark);
 
-    // 3. Árboles detrás de la cabaña
+    // 3. Trees behind the cabin
     for (const tr of this.backTrees) this._stampTree(tr, sunRight, t);
 
-    // 4. Arboleda venezolana de la orilla derecha (samán, ceiba, cují, palmas y 1 araguaney)
+    // 4. Right-shore Venezuelan grove (saman, ceiba, cuji, palms and 1 araguaney)
     for (const tr of [...this.midTrees].sort((a, b) => b.h - a.h)) this._stampTree(tr, sunRight, t);
     for (const pm of this.midPalms) this._drawPalm(pm, false, t, cond);
     for (const b of this.shoreBushes) {
@@ -1520,7 +1520,7 @@ export class SceneRenderer {
       }
     }
 
-    // 5. Cabaña 3D de alta definición asentada en y = HOR - 1
+    // 5. High-definition 3D cabin sitting at y = HOR - 1
     const yb = HOR - 1;
     const snowF = cond.snow;
     const sunOnRight = !!(sun && sun.p > 0.58);
@@ -1541,14 +1541,14 @@ export class SceneRenderer {
     const wallTop = yb - wallH;
     const peakY = wallTop - gableH;
 
-    // Chimenea con remate
+    // Chimney with cap
     const chx0 = px(150), chx1 = px(152.2);
     const chy0 = peakY - Math.max(2, px(3.5));
     this._rect(chx0, chy0, chx1, wallTop, trimC);
     this._rect(chx0, chy0, chx1 - 1, chy0, roofHi);
     this.cabinSmoke = { x: px(151), y: chy0 };
 
-    // Fachada izquierda a dos aguas (bloques limpios + líneas finas de tablones)
+    // Left gable facade (clean blocks + thin plank lines)
     this._rect(gx0, wallTop, gx1, yb, gableCol);
     const plankCol = mul(gableCol, 0.91);
     for (let py = wallTop + Math.max(2, px(2.2)); py < yb; py += Math.max(2, px(2.5))) {
@@ -1563,13 +1563,13 @@ export class SceneRenderer {
       this._p(gcx + hw, yy, eaveShd);
     }
 
-    // Muro lateral derecho + sombra continua bajo el alero + cimiento de piedra
+    // Right side wall + continuous shadow under the eave + stone foundation
     const sideTop = wallTop + Math.max(1, px(1));
     this._rect(sx0, sideTop, sx1, yb, sideCol);
     this._rect(sx0, sideTop, sx1, sideTop + Math.max(0, px(0.8)), sideShd);
     this._rect(gx0 - 1, yb, sx1 + 1, yb, trimC);
 
-    // Faldón lateral del techo con hileras limpias de tejas
+    // Side roof slope with clean shingle rows
     const roofLen = sx1 - gx1 + Math.max(1, px(1));
     for (let dy = 0; dy <= gableH + Math.max(1, px(1)); dy++) {
       const yy = peakY + dy;
@@ -1590,7 +1590,7 @@ export class SceneRenderer {
       }
     }
 
-    // Alero frontal limpio a dos aguas
+    // Clean front gable eave
     const overhang = Math.max(1, px(1.5));
     for (let dy = 0; dy <= gableH + overhang; dy++) {
       const yy = peakY - 1 + dy;
@@ -1601,17 +1601,17 @@ export class SceneRenderer {
       if (hw <= halfSpan + 1) this._p(gcx + hw, yy, dy < 3 ? roofHi : roofC);
     }
 
-    // Ventanas con cruceta fina de 1 px y puerta
+    // Windows with thin 1 px mullions and door
     const litWindows = nightW > 0.22 || cond.rain > 0.25 || cond.cloud > 0.78 || (sun && sun.elev < 0.22);
     const wPane = litWindows ? pal.house_window_lit : pal.house_window_dark;
     const wFrame = litWindows ? lin2(pal.house_window_lit, 0.52, trimC, 0.48) : mul(gableCol, 0.68);
 
-    // Ventanita del ático
+    // Small attic window
     const aw = Math.max(1, px(0.8));
     const ay0 = peakY + Math.max(2, px(2.8));
     this._rect(gcx - aw, ay0, gcx + aw, ay0 + Math.max(1, px(1.3)), wPane);
 
-    // Ventana principal de la fachada con cruceta
+    // Main facade window with mullions
     const fwHw = Math.max(2, px(2.2));
     const fy0 = wallTop + Math.max(2, px(1.8));
     const fy1 = yb - Math.max(2, px(2.2));
@@ -1620,7 +1620,7 @@ export class SceneRenderer {
     const fMidY = (fy0 + fy1) >> 1;
     this._rect(gcx - fwHw, fMidY, gcx + fwHw, fMidY, wFrame);
 
-    // Puerta lateral + dos ventanas laterales con cruceta
+    // Side door + two side windows with mullions
     const dx0 = sx0 + Math.max(1, px(1.6));
     const dx1 = dx0 + Math.max(1, px(1.6));
     this._rect(dx0, yb - Math.max(4, px(4.5)), dx1, yb - 1, mul(trimC, 0.82));
@@ -1638,7 +1638,7 @@ export class SceneRenderer {
       }
     }
 
-    // Muelle de madera (x_ref = 112..131) en la línea de orilla
+    // Wooden dock (x_ref = 112..131) on the shoreline
     this._rect(px(112), yb, gx0 - 1, yb, pal.dock_top);
   }
 
@@ -1649,7 +1649,7 @@ export class SceneRenderer {
     const hWater = WB - HOR;
     const rain = cond.rain;
 
-    // 1-2. Tonos base del agua por bandas + reflejo espejo planado
+    // 1-2. Water base bands + clean planar mirror reflection
     for (let dy = 0; dy < hWater; dy++) {
       const y = HOR + dy;
       const dep = dy / Math.max(1, hWater - 1);
@@ -1683,7 +1683,7 @@ export class SceneRenderer {
       }
     }
 
-    // 3. Línea horizontal luminosa de 1 px en el horizonte (solo orilla abierta)
+    // 3. Bright 1 px horizontal horizon line (open shore only)
     const horLineCol = lin2(pal.sky_hor, 0.62, pal.water_light, 0.38);
     const xOpen0 = this.px(43), xOpen1 = this.px(112), gap0 = this.px(62), gap1 = this.px(66);
     for (let x = 0; x < W; x++) {
@@ -1698,7 +1698,7 @@ export class SceneRenderer {
       }
     }
 
-    // 4. Columna luminosa del Sol / Luna con lengüetas horizontales
+    // 4. Bright Sun / Moon column with horizontal tongues
     let body = null;
     if (sun) {
       const sunVis = 1.0 - 1.15 * cond.cloud - 0.75 * cond.rain - 0.55 * cond.fog;
@@ -1733,7 +1733,7 @@ export class SceneRenderer {
         const coreHw = halfW * 0.64;
         const cx0 = Math.max(0, Math.round(rowCx - coreHw)), cx1 = Math.min(W - 1, Math.round(rowCx + coreHw));
         for (let x = cx0; x <= cx1; x++) this._p(x, y, body.hi);
-        // Lengüetas horizontales nítidas que sobresalen a los lados
+        // Crisp horizontal tongues sticking out on the sides
         const bandIdx = Math.floor(dRow / bandThick);
         if (bandIdx % 3 === 0 && u < 0.78) {
           const side = bandIdx % 2 === 0 ? 1 : -1;
@@ -1747,7 +1747,7 @@ export class SceneRenderer {
       }
     }
 
-    // 5. Pequeños trazos horizontales limpios de 1 px sobre el agua
+    // 5. Small clean 1 px horizontal streaks on the water
     for (const rp of this.ripples) {
       const dRow = rp.y - HOR;
       if (dRow < 2 || dRow >= hWater - 2) continue;
@@ -1762,7 +1762,7 @@ export class SceneRenderer {
   _drawLakeProps() {
     const { pal } = this.cur;
     const HOR = this.HOR, S = this.S, W = this.W;
-    // 1. Viga oscura del muelle y pilotes verticales con reflejo partido
+    // 1. Dark dock beam and vertical pilings with broken reflection
     this._rect(this.px(112), HOR, this.px(131), HOR, pal.dock_dark);
     const pilingH = Math.max(2, this.px(2.5));
     for (const pRef of [113, 117, 121, 125, 129]) {
@@ -1770,9 +1770,9 @@ export class SceneRenderer {
       this._rect(pX, HOR, pX, HOR + pilingH, pal.dock_dark);
       if (HOR + pilingH + 2 < this.WB) this._p(pX, HOR + pilingH + 2, pal.dock_dark);
     }
-    // Labio oscuro de orilla bajo la arboleda derecha
+    // Dark shore lip under the right grove
     this._rect(this.px(158), HOR, W - 1, HOR + Math.max(1, this.px(1)), pal.tree_dark);
-    // 2. Bote único actor (amarrado, cruzando o pescando en el centro)
+    // 2. Single boat actor (tied, crossing or fishing mid-lake)
     this._drawBoatActor();
   }
 
@@ -1800,7 +1800,7 @@ export class SceneRenderer {
     return u * u * (3 - 2 * u);
   }
 
-  // Plan determinista del bote (mismo ciclo que el escritorio: 330 s, 150 s de viaje)
+  // Deterministic boat plan (same desktop cycle: 330 s, 150 s voyage)
   _boatPlan(t) {
     const { cond, now } = this.cur;
     if (!(cond.rain < 0.60 && !cond.thunder && cond.snow < 0.38 && cond.fog < 0.65)) return null;
@@ -1812,8 +1812,8 @@ export class SceneRenderer {
     const rng = win.rng;
     const cyc = win.cycle;
     const modeRoll = rng();
-    const targetX = (92.0 + rng() * 20.0) * S;   // 92..112 lógico
-    const targetY = HOR + (22.0 + rng() * 3.0) * S; // 118..121 lógico
+    const targetX = (92.0 + rng() * 20.0) * S;   // 92..112 logical
+    const targetY = HOR + (22.0 + rng() * 3.0) * S; // 118..121 logical
     const bobPhase = rng() * Math.PI * 2;
     const fishing = modeRoll < 0.68;
     if (!fishing) {
@@ -1896,13 +1896,13 @@ export class SceneRenderer {
     const hwTop = Math.max(5, Math.round(5.6 * S));
     const hwBot = Math.max(4, Math.round(4.4 * S));
     const hullH = Math.max(1, Math.round(1.6 * S));
-    // Borda iluminada + proa/popa + casco sombreado
+    // Lit gunwale + bow/stern + shaded hull
     this._rect(bxi - hwTop, byi, bxi + hwTop, byi, hullHi);
     this._p(bxi - hwTop - 1, byi - 1, hullHi);
     this._p(bxi + hwTop + 1, byi - 1, hullHi);
     this._rect(bxi - hwBot, byi + 1, bxi + hwBot, byi + hullH, hullDk);
     this._p(bxi - 1, byi - 1, hullDk);
-    // Reflejo horizontal partido bajo la quilla
+    // Broken horizontal reflection under the keel
     for (const [idxR, dyOff, wFac] of [[0, 2, 0.80], [1, 4, 0.55], [2, 6, 0.32]]) {
       const ry = byi + hullH + Math.max(1, Math.round(dyOff * 0.65 * S));
       const rw = Math.max(1, Math.round(hwBot * wFac));
@@ -1910,12 +1910,12 @@ export class SceneRenderer {
         this._rect(bxi - rw, ry, bxi + rw, ry, idxR === 0 ? reflDk : pal.water_near);
       }
     }
-    // Trazos finos de agua en proa y popa
+    // Thin water strokes at bow and stern
     for (const sideS of [-1, 1]) {
       const rxW = bxi + sideS * (hwTop + 2);
       if (rxW >= 0 && rxW < W && byi + 1 < WB) this._p(rxW, byi + 1, pal.ripple);
     }
-    // Estela direccional limpia
+    // Clean directional wake
     if (wakeDir !== 0) {
       const nWake = Math.max(10, Math.round(13 * S));
       for (let st = 1; st < nWake; st++) {
@@ -2013,7 +2013,7 @@ export class SceneRenderer {
     const S = this.S, W = this.W, H = this.H, HOR = this.HOR, WB = this.WB, T = this.terrain;
     const bandC = pal.band;
 
-    // 1. Promontorio costero izquierdo en 2 tonos limpios + motas de piedra/musgo
+    // 1. Left coastal promontory in 2 clean tones + stone/moss flecks
     const promLit = lin2(bandC, 0.55, pal.mtn_shadow, 0.45);
     const promMid = lin2(bandC, 0.76, pal.mtn_shadow, 0.24);
     const promXMax = this.px(52);
@@ -2031,7 +2031,7 @@ export class SceneRenderer {
       if (pyM < T.fgTop[pxM]) this._rect(pxM, pyM, pxM + Math.max(1, Math.round(1.2 * S)), pyM, bandC);
     }
 
-    // 2. Banco en silueta oscura limpia que se funde con la banda inferior
+    // 2. Bank in a clean dark silhouette blending into the lower band
     const bo = [bandC[0], bandC[1], bandC[2]];
     for (let x = 0; x < W; x++) {
       let o = (T.fgTop[x] * W + x) * 3;
@@ -2040,10 +2040,10 @@ export class SceneRenderer {
       }
     }
 
-    // 3. Palmas en silueta en los bordes
+    // 3. Silhouette palms at the edges
     for (const pm of this.forePalms) this._drawPalm(pm, true, t, cond);
 
-    // 4. Briznas espaciadas y eneas finas
+    // 4. Spaced blades and thin cattails
     const windEff = 0.45 + 1.75 * cond.wind;
     for (const r of this.reeds) {
       const sway = Math.sin(t * 1.55 + r.phase) * r.amp * windEff * 0.75 * S;
@@ -2071,7 +2071,7 @@ export class SceneRenderer {
       this._line(bx, by, leafX, leafY, bandC);
     }
 
-    // 5. Aves diurnas (solo con sol)
+    // 5. Daytime birds (sun only)
     if (sun && cond.rain < 0.08 && cond.snow < 0.08 && cond.fog < 0.6) {
       const bCol = lin2(pal.mtn_shadow, 0.72, bandC, 0.28);
       const wing = Math.max(2, Math.round(2.2 * S));
@@ -2092,7 +2092,7 @@ export class SceneRenderer {
       }
     }
 
-    // 6. Luciérnagas nocturnas entre los juncos (núcleo nítido + cruz tenue)
+    // 6. Night fireflies among the reeds (crisp core + faint cross)
     if (nightW > 0.45 && cond.rain < 0.08 && cond.snow < 0.08 && cond.fog < 0.40) {
       const ffCore = [255, 246, 138], ffWarm = [150, 185, 78];
       for (const f of this.fireflies) {
@@ -2125,7 +2125,7 @@ export class SceneRenderer {
     const tone = lin2(pal.fog, 0.82, pal.sky_hor, 0.18);
     const rowB1 = new Float32Array(WB), rowB2 = new Float32Array(WB);
     for (let y = 0; y < WB; y++) {
-      const yy = 96 + (y - HOR) / S; // y lógica equivalente (horizonte = 96)
+      const yy = 96 + (y - HOR) / S; // equivalent logical y (horizon = 96)
       rowB1[y] = Math.exp(-(((yy - 94) / 13) ** 2));
       rowB2[y] = Math.exp(-(((yy - 114) / 10) ** 2)) * 0.72;
     }
@@ -2147,11 +2147,11 @@ export class SceneRenderer {
     }
   }
 
-  // Humo de chimenea condicionado + ondas elípticas de lluvia en el lago
+  // Conditioned chimney smoke + elliptical rain ripples on the lake
   _drawSurfaceWeather() {
     const { pal, cond, t, env } = this.cur;
     const W = this.W, HOR = this.HOR, S = this.S, T = this.terrain;
-    // 1. Humo de chimenea (frío, tarde/noche, lluvia, nieve o muy nublado)
+    // 1. Chimney smoke (cold, afternoon/night, rain, snow or heavy overcast)
     const hour = pseudoParts(this.cur.now).hour;
     const temp = env.temp;
     const heating = temp <= 24.5 || hour >= 18 || hour <= 7 || cond.snow > 0.08 || cond.rain > 0.25 || cond.cloud > 0.78;
@@ -2174,7 +2174,7 @@ export class SceneRenderer {
         } else if (i % 2 === 0) this._p(px, py, smLo);
       }
     }
-    // 2. Ondas elípticas limpias de lluvia en el lago (aparecen progresivamente)
+    // 2. Clean elliptical rain ripples on the lake (appear progressively)
     if (cond.rain > 0.04 && cond.snow < 0.3) {
       const ringHi = lin2(pal.water_light, 0.78, pal.ripple, 0.22);
       const ringLo = pal.ripple;
@@ -2197,7 +2197,7 @@ export class SceneRenderer {
     const W = this.W, WB = this.WB, S = this.S, HOR = this.HOR, H = this.H;
     this._drawSurfaceWeather();
 
-    // 1. Lluvia: trazos nítidos de 2 tonos, densidad continua desde 0
+    // 1. Rain: crisp 2-tone streaks, continuous density from 0
     if (cond.rain > 0.01) {
       const count = Math.floor(this.rainDrops.length * Math.min(1, cond.rain * 1.15));
       const rHi = lin2(pal.cloud_top, 0.65, [220, 236, 245], 0.35);
@@ -2218,7 +2218,7 @@ export class SceneRenderer {
       }
     }
 
-    // 2. Nieve: copos nítidos
+    // 2. Snow: crisp flakes
     if (cond.snow > 0.01) {
       const count = Math.floor(this.snowFlakes.length * Math.min(1, cond.snow * 1.25));
       const snHi = [248, 252, 255];
@@ -2237,7 +2237,7 @@ export class SceneRenderer {
       }
     }
 
-    // 2b. Granizo en tormentas fuertes
+    // 2b. Hail in strong storms
     if (cond.thunder && cond.rain > 0.55) {
       const hailCol = [242, 248, 255];
       const hailK = clamp((cond.rain - 0.55) / 0.35, 0, 1);
@@ -2264,7 +2264,7 @@ export class SceneRenderer {
       }
     }
 
-    // 3. Relámpago (tormenta): flash determinista + rayo
+    // 3. Lightning (storm): deterministic flash + bolt
     if (cond.thunder) {
       const slot = Math.floor(t / 1.35);
       const r = rand01(slot * 7919 + 13);
@@ -2297,14 +2297,14 @@ export class SceneRenderer {
     }
   }
 
-  // ------------------------------------------------------- eventos ambientales
+  // ------------------------------------------------------- ambient events
   _drawAmbient() {
     const { pal, cond, sun, nightW, t, now } = this.cur;
     const W = this.W, HOR = this.HOR, S = this.S;
     const seg = Math.floor(t / 7.0);
     const local = (t % 7.0) / 7.0;
 
-    // Estrellas fugaces de noche despejada
+    // Shooting stars on a clear night
     if (nightW > 0.45 && cond.cloud < 0.5 && cond.rain < 0.05) {
       const r = rand01(seg * 977 + 5);
       if (r < 0.55 && local < 0.18) {
@@ -2322,10 +2322,10 @@ export class SceneRenderer {
       }
     }
 
-    // Arcoíris con chubasco pasajero (solo si la lluvia es probable)
+    // Rainbow with a passing shower (only if rain is likely)
     if (sun && cond.precipProb >= 0.6 && sun.elev >= 0.1 && sun.elev <= 0.72 &&
         cond.cloud >= 0.18 && cond.cloud <= 0.82 && cond.rain < 0.05 && cond.fog < 0.28) {
-      const rb = Math.max(0, Math.sin(t * 0.045 + 1.2)); // 0..1 lento
+      const rb = Math.max(0, Math.sin(t * 0.045 + 1.2)); // slow 0..1
       if (rb > 0.15) {
         const cx = W * 0.5, cy = HOR + 26 * S, rOut = 80 * S, bw = Math.max(1.5, 1.85 * S);
         const colors = [[255, 102, 92], [255, 166, 88], [255, 226, 118], [126, 214, 138], [98, 202, 236], [104, 148, 242], [168, 118, 224]];
@@ -2340,7 +2340,7 @@ export class SceneRenderer {
       }
     }
 
-    // Fuegos artificiales (24/25/31 dic, 1 ene; noche)
+    // Fireworks (24/25/31 Dec, 1 Jan; night)
     const pp = pseudoParts(now);
     const isFireworkDate = (pp.month === 12 && (pp.day === 24 || pp.day === 25 || pp.day === 31)) || (pp.month === 1 && pp.day === 1);
     const mod = pp.hour * 60 + pp.minute;

@@ -1,6 +1,6 @@
-// Paletas hi-bit portadas 1:1 desde la app de escritorio
+// hi-bit palettes ported 1:1 from the desktop app
 // (scene_core.BASE_PALETTES_HEX + landscapes/morros.EXTRA_PALETTES).
-// Regla de oro: NUNCA mutar las paletas base; mezclar siempre devolviendo copias.
+// Golden rule: NEVER mutate the base palettes; always blend returning copies.
 
 export const BASE_PALETTES_HEX = {
   "day": {
@@ -346,7 +346,7 @@ export function buildPalettes() {
   return out;
 }
 
-// Mezcla dos paletas devolviendo SIEMPRE copias nuevas (nunca referencias a las base).
+// Blend two palettes, ALWAYS returning new copies (never references to the base ones).
 export function blendPal(a, b, t, keys = PALETTE_KEYS) {
   const out = {};
   if (t <= 0) { for (const k of keys) out[k] = a[k].slice(); return out; }
