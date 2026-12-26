@@ -23,9 +23,10 @@ export const BAND_TOP = Math.round(VIEW_H * BAND_RATIO);
 export const WATER_BOTTOM = BAND_TOP; // legacy alias
 export const REF_W = 210;              // classic scene width in logical units
 // Landscape mode works in a 210-logical-tall world like the desktop widget
-// (horizon at 96, lake/band boundary at 153) and extends it horizontally.
+// (horizon at 96) extended horizontally. The lake reaches down to 190 so the
+// foreground bank sits right above the compact HUD strip (no empty band).
 export const LAND_HORIZON = 96;
-export const LAND_BAND = 153;
+export const LAND_BAND = 190;
 export const LAND_HEIGHT = 360;        // default landscape canvas height in pixels
 export const LANDSCAPE_ASPECT = 0.8;   // aspect >= 0.8 -> landscape/world-wide layout
 
@@ -591,16 +592,29 @@ export class SceneRenderer {
       snowDepth[x] = ((HOR - midTop[x]) / S) > 22 ? d : 0;
     }
 
-    // ---- Left far grove (continuous profile, classic x 0..44)
+    // ---- Left far grove: classic x 0..44 and, in landscape, continued across
+    // the left extension with the same profile and a taper near the screen edge
     const farTreelineH = new Float32Array(W);
     for (let x = 0; x < W; x++) {
       const xr = xs[x];
-      if (xr < 0 || xr >= 44) continue;
-      const tl = (3.4 + 2.4 * Math.sin(xr * 0.28 + 0.5) + 1.6 * Math.sin(xr * 0.62 + 1.9) + 0.8 * Math.cos(xr * 1.15))
-        * clamp(1.0 - Math.max(0, xr - 32.0) / 12.0, 0.25, 1.0) * S;
+      if (xr >= 44) continue;
+      const fade = xr >= 0
+        ? clamp(1.0 - Math.max(0, xr - 32.0) / 12.0, 0.25, 1.0)
+        : clamp(1.0 - Math.max(0, -xr - Math.max(0, X0 - 26)) / 14.0, 0.25, 1.0);
+      const tl = (3.4 + 2.4 * Math.sin(xr * 0.28 + 0.5) + 1.6 * Math.sin(xr * 0.62 + 1.9) + 0.8 * Math.cos(xr * 1.15)) * fade * S;
       farTreelineH[x] = clamp(Math.round(tl), 1, Math.max(2, px(9)));
     }
     const farPalms = [[Math.round(this.tx(11)), px(10)], [Math.round(this.tx(26)), px(9)]];
+    if (X0 > 1) {
+      // A few more distant palms along the extended grove
+      let xr = -18, i = 0;
+      const heights = [10, 8, 11, 9];
+      while (xr > -X0 - 4 && farPalms.length < 9) {
+        farPalms.push([Math.round(this.tx(xr)), px(heights[i % heights.length])]);
+        xr -= 19 + (i % 3) * 5;
+        i++;
+      }
+    }
 
     // ---- Foreground: promontory and silhouette bank at the canvas corners
     // (u = world logical x from the left edge; portrait u == classic xr).
@@ -612,7 +626,9 @@ export class SceneRenderer {
       const fgR = clamp(150.4
         - 10.5 * Math.exp(-(((u - 8.0) / 24.0) ** 2))
         - 11.0 * Math.exp(-(((LW - 9.0 - u) / 25.0) ** 2))
-        + 0.7 * Math.sin(u * 0.45 + 0.6), 136, 152);
+        + 1.5 * Math.sin(u * 0.17 + 1.2)
+        + 0.8 * Math.sin(u * 0.45 + 0.6)
+        + 0.45 * Math.sin(u * 0.93 + 2.4), 136, 152);
       fgTop[x] = Math.round(WB - (153 - fgR) * S);
       waterLimitY[x] = Math.min(fgTop[x], u < 52 ? promTop[x] : WB);
     }
@@ -1642,8 +1658,9 @@ export class SceneRenderer {
       }
     }
 
-    // 2. Thin shorelines at the horizon
-    this._rect(X(0), HOR - 1, X(43) - 1, HOR - 1, pal.tree_dark);
+    // 2. Thin shorelines at the horizon (left grove reaches the screen edge
+    // in landscape, so its dark shoreline starts at x = 0)
+    this._rect(0, HOR - 1, X(43) - 1, HOR - 1, pal.tree_dark);
     this._rect(X(128), HOR - 1, W - 1, HOR, pal.tree_dark);
 
     // 3. Trees behind the cabin
@@ -1828,13 +1845,12 @@ export class SceneRenderer {
       }
     }
 
-    // 3. Bright 1 px horizontal horizon line (open shore only; also open
-    // water in the left landscape extension)
+    // 3. Bright 1 px horizontal horizon line (open shore only)
     const horLineCol = lin2(pal.sky_hor, 0.62, pal.water_light, 0.38);
     const X0 = this.X0;
     for (let x = 0; x < W; x++) {
       const xr = (x + 0.5) / S - X0; // classic scene coordinate
-      const open = xr < 0 || (xr >= 43 && xr < 112 && !(xr >= 62 && xr < 66));
+      const open = xr >= 43 && xr < 112 && !(xr >= 62 && xr < 66);
       const o = (HOR * W + x) * 3;
       if (open) {
         this.buf[o] = horLineCol[0]; this.buf[o + 1] = horLineCol[1]; this.buf[o + 2] = horLineCol[2];
