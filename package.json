@@ -1,0 +1,12 @@
+{
+  "name": "clima-pomodoro-pwa",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PWA de clima, pomodoro y paisaje hi-bit de Los Morros de San Juan",
+  "scripts": {
+    "test": "node tests/smoke.mjs",
+    "serve": "python3 -m http.server 8080",
+    "icons": "python3 tools/gen_icons.py"
+  }
+}

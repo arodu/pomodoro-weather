@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+  <title>Clima Pomodoro · Los Morros de San Juan</title>
+  <meta name="description" content="Widget de clima, pomodoro y paisaje pixel-art hi-bit de Los Morros de San Juan. Instalable como PWA.">
+  <meta name="theme-color" content="#0a2230">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Clima Pomodoro">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" type="image/png" sizes="192x192" href="./assets/icon-192.png">
+  <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png">
+  <link rel="preload" href="./assets/fonts/Fredoka.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="./css/app.css">
+</head>
+<body>
+  <main id="app" aria-label="Clima Pomodoro">
+    <canvas id="scene" width="240" height="420" aria-label="Escena de Los Morros de San Juan"></canvas>
+
+    <!-- Cabecera superpuesta -->
+    <header class="hud-top">
+      <div class="place">
+        <h1 id="city">San Juan de los Morros</h1>
+        <p id="condition">Cargando clima…</p>
+        <p id="date">—</p>
+      </div>
+      <div class="top-right">
+        <button id="settingsBtn" class="icon-btn" type="button" aria-label="Configuración" title="Configuración">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 8.5A3.5 3.5 0 1 0 12 15.5 3.5 3.5 0 0 0 12 8.5Zm0 5.2A1.7 1.7 0 1 1 12 10.3 1.7 1.7 0 0 1 12 13.7Zm8.6-1.1-.1-1.2.1-1.2-2-.5a6 6 0 0 0-.7-1.7l1.1-1.7-1.7-1.7-1.7 1.1a6 6 0 0 0-1.7-.7l-.5-2h-2.4l-.5 2a6 6 0 0 0-1.7.7L7.1 5.1 5.4 6.8l1.1 1.7a6 6 0 0 0-.7 1.7l-2 .5.1 1.2-.1 1.2 2 .5a6 6 0 0 0 .7 1.7l-1.1 1.7 1.7 1.7 1.7-1.1a6 6 0 0 0 1.7.7l.5 2h2.4l.5-2a6 6 0 0 0 1.7-.7l1.7 1.1 1.7-1.7-1.1-1.7a6 6 0 0 0 .7-1.7l2-.5Z"/></svg>
+        </button>
+        <div id="tempWrap" class="temp-wrap">
+          <span id="temp" class="temp">--°</span>
+        </div>
+      </div>
+    </header>
+
+    <div id="statusPill" class="status-pill" hidden></div>
+    <div id="offlineBadge" class="offline-badge" hidden>Sin conexión · datos guardados</div>
+
+    <!-- Onboarding de ubicación (primera vez) -->
+    <section id="onboarding" class="sheet-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="obTitle">
+      <div class="sheet card">
+        <h2 id="obTitle">¿Dónde estás?</h2>
+        <p class="muted">Usaremos tu ubicación para el clima y la escena. Si viajas, podremos actualizarla automáticamente. Puedes cambiarla cuando quieras en Configuración.</p>
+        <button id="obUseGps" class="btn primary" type="button">Usar mi ubicación</button>
+        <button id="obUseDefault" class="btn ghost" type="button">Usar San Juan de los Morros</button>
+        <div class="divider"><span>o elige una ciudad</span></div>
+        <div class="search-row">
+          <input id="obSearch" type="search" placeholder="Ej: Caracas, Madrid, Bogotá…" autocomplete="off" enterkeyhint="search">
+          <button id="obSearchBtn" class="btn small" type="button">Buscar</button>
+        </div>
+        <div id="obResults" class="results" aria-live="polite"></div>
+        <p id="obMsg" class="msg" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <!-- HUD inferior -->
+    <section id="hud" class="hud-bottom" aria-label="Controles">
+      <div class="hud-row timer-row">
+        <div class="timer-left">
+          <span id="timerLabel" class="timer-label">--:--</span>
+          <span id="modeChip" class="mode-chip" hidden>Trabajo</span>
+        </div>
+        <div class="controls">
+          <button id="btnPlay" class="ctrl-btn" type="button" aria-label="Iniciar o pausar pomodoro" title="Iniciar / pausar">
+            <svg id="iconPlay" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M7 5v14l12-7L7 5Z"/></svg>
+            <svg id="iconPause" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" hidden><path fill="currentColor" d="M7 5h4v14H7V5Zm6 0h4v14h-4V5Z"/></svg>
+          </button>
+          <button id="btnReset" class="ctrl-btn" type="button" aria-label="Reiniciar pomodoro" title="Reiniciar">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M12 5a7 7 0 1 1-6.6 9.3l1.9-.6A5 5 0 1 0 12 7v3L7.5 6.2 12 2v3Z"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="timeline-wrap">
+        <input id="timeline" type="range" min="0" max="1439" step="1" value="0" aria-label="Línea de tiempo del día">
+      </div>
+      <div id="bars" class="bars" aria-hidden="true"></div>
+    </section>
+
+    <div id="toast" class="toast" hidden role="status" aria-live="polite"></div>
+  </main>
+
+  <!-- Configuración -->
+  <dialog id="settingsDialog" class="settings-dialog" aria-labelledby="settingsTitle">
+    <form id="settingsForm" method="dialog" novalidate>
+      <header class="dialog-head">
+        <h2 id="settingsTitle">Configuración</h2>
+        <button id="closeSettings" class="icon-btn" type="button" aria-label="Cerrar">✕</button>
+      </header>
+
+      <div class="dialog-body">
+        <section class="group">
+          <h3>Ubicación</h3>
+          <p id="locCurrent" class="loc-current">—</p>
+          <div class="row wrap">
+            <button id="setGpsBtn" class="btn small primary" type="button">Usar mi ubicación</button>
+            <span id="gpsMsg" class="msg"></span>
+          </div>
+          <div class="search-row">
+            <input id="locSearch" type="search" placeholder="Buscar ciudad…" autocomplete="off" enterkeyhint="search">
+            <button id="locSearchBtn" class="btn small" type="button">Buscar</button>
+          </div>
+          <div id="locResults" class="results" aria-live="polite"></div>
+          <label class="check"><input id="followLocation" type="checkbox"> Actualizar ubicación automáticamente si viajo (GPS)</label>
+          <label class="field-inline">Distancia mínima para cambiar (km)
+            <input id="travelKm" type="number" min="5" max="500" step="1" inputmode="numeric">
+          </label>
+        </section>
+
+        <section class="group">
+          <h3>Pomodoro</h3>
+          <div class="grid3">
+            <label>Trabajo (min)<input id="workMin" type="number" min="1" max="180" step="1" inputmode="numeric"></label>
+            <label>Descanso (min)<input id="breakMin" type="number" min="1" max="90" step="1" inputmode="numeric"></label>
+            <label>Descanso largo (min)<input id="longBreakMin" type="number" min="1" max="120" step="1" inputmode="numeric"></label>
+          </div>
+          <label class="field-inline">Descanso largo cada N trabajos
+            <input id="interval" type="number" min="1" max="12" step="1" inputmode="numeric">
+          </label>
+          <label class="check"><input id="autoStartBreak" type="checkbox"> Iniciar descanso automáticamente</label>
+          <label class="check"><input id="autoStartWork" type="checkbox"> Iniciar siguiente trabajo automáticamente</label>
+        </section>
+
+        <section class="group">
+          <h3>Sonido y notificaciones</h3>
+          <label class="check"><input id="soundsEnabled" type="checkbox"> Sonido al terminar una fase</label>
+          <label class="field-inline">Volumen <input id="soundVolume" type="range" min="0" max="1" step="0.05"></label>
+          <div class="row wrap">
+            <button id="testSoundBtn" class="btn small" type="button">Probar sonido</button>
+          </div>
+          <label class="check"><input id="notificationsEnabled" type="checkbox"> Notificaciones del navegador</label>
+          <div class="row wrap">
+            <button id="notifPermBtn" class="btn small" type="button">Permitir notificaciones</button>
+            <span id="notifMsg" class="msg"></span>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>Colores de acento</h3>
+          <div class="colors-grid">
+            <label>Inactivo <input id="colorIdle" type="color"></label>
+            <label>Trabajo <input id="colorWork" type="color"></label>
+            <label>Descanso <input id="colorBreak" type="color"></label>
+            <label>Descanso largo <input id="colorLongBreak" type="color"></label>
+            <label>Pausa <input id="colorPaused" type="color"></label>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3>Datos</h3>
+          <label class="field-inline">Actualizar clima cada (min)
+            <input id="refreshMin" type="number" min="5" max="120" step="1" inputmode="numeric">
+          </label>
+          <div class="row wrap">
+            <button id="clearWeatherBtn" class="btn small" type="button">Borrar caché de clima</button>
+            <button id="resetConfigBtn" class="btn small danger" type="button">Restablecer configuración</button>
+          </div>
+          <p class="muted small">Tu configuración se guarda solo en este navegador (localStorage). No hay servidor ni cuentas.</p>
+        </section>
+      </div>
+
+      <footer class="dialog-foot">
+        <button id="cancelSettings" class="btn ghost" type="button">Cancelar</button>
+        <button id="saveSettings" class="btn primary" type="submit">Guardar</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

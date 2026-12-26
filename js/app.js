@@ -1,0 +1,709 @@
+// Clima Pomodoro PWA: orquestación de UI, clima, ubicación/viaje, pomodoro y escena.
+
+import {
+  loadConfig, saveConfig, sanitizeConfig, clearStoredConfig, defaultConfig,
+  DEFAULT_LOCATION, WEATHER_CACHE_KEY, CONFIG_KEY,
+} from "./config.js";
+import {
+  fetchForecast, geocodeCity, reverseGeocode, loadWeatherCache, saveWeatherCache,
+  fallbackState, buildRenderContext, cityNowPseudo, pseudoParts, formatCityTime,
+  formatCityDate, shouldRelocate,
+} from "./weather.js";
+import { PomodoroTimer } from "./pomodoro.js";
+import { SceneRenderer } from "./scene.js";
+
+const $ = (id) => document.getElementById(id);
+
+const els = {
+  canvas: $("scene"),
+  city: $("city"), condition: $("condition"), date: $("date"), temp: $("temp"),
+  tempWrap: $("tempWrap"), settingsBtn: $("settingsBtn"),
+  statusPill: $("statusPill"), offlineBadge: $("offlineBadge"),
+  onboarding: $("onboarding"),
+  obUseGps: $("obUseGps"), obUseDefault: $("obUseDefault"), obSearch: $("obSearch"),
+  obSearchBtn: $("obSearchBtn"), obResults: $("obResults"), obMsg: $("obMsg"),
+  timerLabel: $("timerLabel"), modeChip: $("modeChip"),
+  btnPlay: $("btnPlay"), btnReset: $("btnReset"),
+  iconPlay: $("iconPlay"), iconPause: $("iconPause"),
+  timeline: $("timeline"), bars: $("bars"), toast: $("toast"),
+  dialog: $("settingsDialog"), form: $("settingsForm"),
+  closeSettings: $("closeSettings"), cancelSettings: $("cancelSettings"), saveSettings: $("saveSettings"),
+  locCurrent: $("locCurrent"), setGpsBtn: $("setGpsBtn"), gpsMsg: $("gpsMsg"),
+  locSearch: $("locSearch"), locSearchBtn: $("locSearchBtn"), locResults: $("locResults"),
+  followLocation: $("followLocation"), travelKm: $("travelKm"),
+  workMin: $("workMin"), breakMin: $("breakMin"), longBreakMin: $("longBreakMin"),
+  interval: $("interval"), autoStartBreak: $("autoStartBreak"), autoStartWork: $("autoStartWork"),
+  soundsEnabled: $("soundsEnabled"), soundVolume: $("soundVolume"), testSoundBtn: $("testSoundBtn"),
+  notificationsEnabled: $("notificationsEnabled"), notifPermBtn: $("notifPermBtn"), notifMsg: $("notifMsg"),
+  colorIdle: $("colorIdle"), colorWork: $("colorWork"), colorBreak: $("colorBreak"),
+  colorLongBreak: $("colorLongBreak"), colorPaused: $("colorPaused"),
+  refreshMin: $("refreshMin"), clearWeatherBtn: $("clearWeatherBtn"), resetConfigBtn: $("resetConfigBtn"),
+};
+
+let config = loadConfig();
+let weatherState = null;
+let renderer = null;
+let timer = null;
+let previewPseudo = null;
+let scrubbing = false;
+let pendingLocation; // undefined = sin cambio; objeto = elegido en el diálogo
+let fetchInFlight = null;
+let lastFetchAt = 0;
+let lastTravelCheck = 0;
+let toastTimer = null;
+let audioCtx = null;
+let barsEls = [];
+let barSignature = "";
+let lastLabels = {};
+let rafStarted = false;
+let lastFrameTs = 0;
+const REFRESH_CHECK_MS = 20000;
+const TRAVEL_CHECK_GAP_MS = 15 * 60 * 1000;
+
+// ---------------------------------------------------------------- utilidades UI
+function toast(msg, ms = 2600) {
+  els.toast.textContent = msg;
+  els.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
+}
+
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
+}
+
+function effectiveLocation() {
+  return config.location || DEFAULT_LOCATION;
+}
+
+function locationLabel(loc) {
+  if (!loc) return "Sin ubicación";
+  return loc.country ? `${loc.name}, ${loc.country}` : loc.name;
+}
+
+function locCoordsKey(loc) {
+  return loc ? `${Number(loc.latitude).toFixed(3)},${Number(loc.longitude).toFixed(3)}` : "";
+}
+
+// -------------------------------------------------------------------- tema
+function accentColor(key) {
+  return config.colors[key] || "#f6ecd2";
+}
+
+function applyTheme() {
+  const key = timer.accentKey;
+  const accent = accentColor(key);
+  document.documentElement.style.setProperty("--accent", accent);
+  document.documentElement.style.setProperty("--knob", timer.active ? accent : "#f6ecd2");
+}
+
+function applyBandColor() {
+  if (!renderer) return;
+  const c = renderer.bandColor;
+  if (!c) return;
+  document.documentElement.style.setProperty("--band-rgb", `${Math.round(c[0])}, ${Math.round(c[1])}, ${Math.round(c[2])}`);
+}
+
+// ------------------------------------------------------------- audio / notify
+function ensureAudio() {
+  try {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (AC) audioCtx = new AC();
+    }
+    if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+  } catch { /* sin audio */ }
+}
+
+function playChime(volume = 0.7) {
+  try {
+    ensureAudio();
+    if (!audioCtx) return;
+    const v = Math.max(0.0002, 0.25 * Math.max(0, Math.min(1, Number(volume) || 0)));
+    const t0 = audioCtx.currentTime;
+    for (const [freq, delay] of [[880, 0], [1174.7, 0.18], [1318.5, 0.34]]) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t0 + delay);
+      gain.gain.exponentialRampToValueAtTime(v, t0 + delay + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + delay + 0.5);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t0 + delay);
+      osc.stop(t0 + delay + 0.55);
+    }
+  } catch { /* silencioso */ }
+}
+
+function handleAlert(kind) {
+  const isWork = kind === "work_finished";
+  const body = isWork ? "¡Tiempo de trabajo terminado! Tómate un descanso." : "¡Descanso terminado! A trabajar.";
+  if (config.notifications.enabled && "Notification" in window && Notification.permission === "granted") {
+    try {
+      new Notification("Pomodoro", { body, icon: "./assets/icon-192.png", tag: "clima-pomodoro" });
+    } catch { /* algunos navegadores exigen SW; se ignora */ }
+  }
+  if (config.sounds.enabled) playChime(config.sounds.volume);
+  toast(isWork ? "Trabajo terminado · descanso" : "Descanso terminado");
+}
+
+// ------------------------------------------------------------------ clima
+async function refreshWeather(force = false) {
+  if (fetchInFlight) return fetchInFlight;
+  const loc = effectiveLocation();
+  fetchInFlight = (async () => {
+    try {
+      const st = await fetchForecast(loc);
+      weatherState = st;
+      saveWeatherCache(st, loc);
+      lastFetchAt = Date.now();
+      els.offlineBadge.hidden = true;
+      if (!els.onboarding.hidden && !config.location) {
+        // aún sin ubicación elegida: solo mostramos clima por defecto detrás del cartel
+      }
+      updateLabelsNow();
+    } catch {
+      lastFetchAt = Date.now();
+      const cached = loadWeatherCache(loc);
+      if (cached) {
+        weatherState = cached;
+        els.offlineBadge.textContent = "Sin conexión · datos guardados";
+      } else {
+        if (!weatherState || !weatherState.fetchedOk) weatherState = fallbackState(loc);
+        els.offlineBadge.textContent = "Sin conexión";
+      }
+      els.offlineBadge.hidden = false;
+    } finally {
+      fetchInFlight = null;
+    }
+  })();
+  return fetchInFlight;
+}
+
+function scheduleRefreshCheck() {
+  setInterval(() => {
+    if (document.hidden) return;
+    if (Date.now() - lastFetchAt >= config.weather.refreshMinutes * 60000) refreshWeather();
+  }, REFRESH_CHECK_MS);
+}
+
+// -------------------------------------------------------------- geolocalización
+function getGpsPosition({ timeout = 10000, maximumAge = 300000 } = {}) {
+  return new Promise((resolve, reject) => {
+    if (!("geolocation" in navigator)) {
+      reject(new Error("Geolocalización no disponible en este navegador"));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
+      (err) => {
+        const msg = err && err.code === 1
+          ? "Permiso de ubicación denegado. Puedes elegir una ciudad manualmente."
+          : err && err.code === 3
+            ? "Tiempo agotado obteniendo la ubicación."
+            : "No se pudo obtener la ubicación.";
+        reject(new Error(msg));
+      },
+      { enableHighAccuracy: false, timeout, maximumAge }
+    );
+  });
+}
+
+async function getGpsLocation() {
+  const coords = await getGpsPosition();
+  return reverseGeocode(coords.latitude, coords.longitude);
+}
+
+// Comprueba si el usuario viajó y actualiza la ubicación sola (si hay permiso).
+async function maybeTravelCheck(force = false) {
+  if (!config.followLocation || !config.location) return;
+  const now = Date.now();
+  if (!force && now - lastTravelCheck < TRAVEL_CHECK_GAP_MS) return;
+  let perm = "prompt";
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      perm = (await navigator.permissions.query({ name: "geolocation" })).state;
+    }
+  } catch { /* sin Permissions API */ }
+  if (perm !== "granted" && !force) return;
+  lastTravelCheck = now;
+  try {
+    const coords = await getGpsPosition({ timeout: 7000, maximumAge: 600000 });
+    if (!shouldRelocate(config.location, coords, config.travelThresholdKm)) return;
+    const loc = await reverseGeocode(coords.latitude, coords.longitude);
+    const prevName = config.location.name;
+    if (locCoordsKey(loc) === locCoordsKey(config.location)) return;
+    config = saveConfig({ ...config, location: loc });
+    toast(`Ubicación actualizada: ${loc.name}${prevName && prevName !== loc.name ? "" : ""}`, 3200);
+    weatherState = loadWeatherCache(loc) || fallbackState(loc);
+    updateLabelsNow();
+    refreshWeather(true);
+  } catch { /* silencioso: no molestar si no hay GPS/permiso */ }
+}
+
+async function applyLocationChoice(loc, { showToast = true } = {}) {
+  config = saveConfig({ ...config, location: loc });
+  els.onboarding.hidden = true;
+  weatherState = loadWeatherCache(loc) || fallbackState(loc);
+  barsSignature = "";
+  updateLabelsNow();
+  if (showToast) toast(`Ubicación: ${loc.name}`);
+  await refreshWeather(true);
+}
+
+// ------------------------------------------------------------ onboarding
+function bindSearch(input, btn, results, onPick) {
+  let seq = 0;
+  async function run() {
+    const q = input.value.trim();
+    if (q.length < 2) return;
+    const my = ++seq;
+    results.innerHTML = '<p class="msg">Buscando…</p>';
+    try {
+      const list = await geocodeCity(q);
+      if (my !== seq) return;
+      results.innerHTML = "";
+      if (!list.length) {
+        results.innerHTML = '<p class="msg">Sin resultados. Prueba con otro nombre.</p>';
+        return;
+      }
+      for (const r of list.slice(0, 5)) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "result-btn";
+        b.textContent = r.label;
+        b.addEventListener("click", () => onPick(r));
+        results.appendChild(b);
+      }
+    } catch {
+      if (my === seq) results.innerHTML = '<p class="msg error">No se pudo buscar. Revisa tu conexión.</p>';
+    }
+  }
+  btn.addEventListener("click", run);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); run(); }
+  });
+}
+
+function cityFromGeo(r) {
+  return {
+    name: r.name,
+    country: r.country || "",
+    countryCode: r.countryCode || "",
+    latitude: Number(r.latitude),
+    longitude: Number(r.longitude),
+    source: "search",
+  };
+}
+
+function initOnboarding() {
+  els.obUseGps.addEventListener("click", async () => {
+    els.obUseGps.disabled = true;
+    els.obMsg.className = "msg";
+    els.obMsg.textContent = "Obteniendo ubicación…";
+    try {
+      const loc = await getGpsLocation();
+      els.obMsg.textContent = "";
+      await applyLocationChoice(loc);
+    } catch (err) {
+      els.obMsg.className = "msg error";
+      els.obMsg.textContent = err.message || "No se pudo obtener la ubicación.";
+    } finally {
+      els.obUseGps.disabled = false;
+    }
+  });
+  els.obUseDefault.addEventListener("click", async () => {
+    await applyLocationChoice({ ...DEFAULT_LOCATION, source: "default" });
+  });
+  bindSearch(els.obSearch, els.obSearchBtn, els.obResults, async (r) => {
+    els.obMsg.textContent = "";
+    await applyLocationChoice(cityFromGeo(r));
+  });
+}
+
+// -------------------------------------------------------------- settings dialog
+function fillSettingsForm() {
+  pendingLocation = undefined;
+  els.locCurrent.textContent = locationLabel(config.location);
+  els.gpsMsg.textContent = "";
+  els.notifMsg.textContent = "";
+  els.locSearch.value = "";
+  els.locResults.innerHTML = "";
+  els.followLocation.checked = !!config.followLocation;
+  els.travelKm.value = config.travelThresholdKm;
+  els.workMin.value = config.times.work;
+  els.breakMin.value = config.times.break;
+  els.longBreakMin.value = config.times.longBreak;
+  els.interval.value = config.longBreakInterval;
+  els.autoStartBreak.checked = !!config.autoStartBreak;
+  els.autoStartWork.checked = !!config.autoStartWork;
+  els.soundsEnabled.checked = !!config.sounds.enabled;
+  els.soundVolume.value = config.sounds.volume;
+  els.notificationsEnabled.checked = !!config.notifications.enabled;
+  els.colorIdle.value = config.colors.Idle;
+  els.colorWork.value = config.colors.Work;
+  els.colorBreak.value = config.colors.Break;
+  els.colorLongBreak.value = config.colors.LongBreak;
+  els.colorPaused.value = config.colors.Paused;
+  els.refreshMin.value = config.weather.refreshMinutes;
+  updateNotifMsg();
+}
+
+function updateNotifMsg() {
+  if (!("Notification" in window)) {
+    els.notifMsg.textContent = "No soportadas en este navegador";
+    return;
+  }
+  const p = Notification.permission;
+  els.notifMsg.textContent = p === "granted" ? "Permiso concedido" : p === "denied" ? "Permiso denegado (cámbialo en el navegador)" : "Sin permiso todavía";
+}
+
+function openSettings() {
+  fillSettingsForm();
+  if (typeof els.dialog.showModal === "function") els.dialog.showModal();
+  else els.dialog.setAttribute("open", "");
+}
+
+function closeSettings() {
+  if (typeof els.dialog.close === "function") els.dialog.close();
+  else els.dialog.removeAttribute("open");
+}
+
+function bindSettings() {
+  els.settingsBtn.addEventListener("click", openSettings);
+  els.closeSettings.addEventListener("click", closeSettings);
+  els.cancelSettings.addEventListener("click", closeSettings);
+
+  bindSearch(els.locSearch, els.locSearchBtn, els.locResults, (r) => {
+    pendingLocation = cityFromGeo(r);
+    els.locCurrent.textContent = locationLabel(pendingLocation);
+    els.gpsMsg.textContent = "Ciudad seleccionada (pulsa Guardar)";
+    els.locSearch.value = "";
+    els.locResults.innerHTML = "";
+  });
+
+  els.setGpsBtn.addEventListener("click", async () => {
+    els.setGpsBtn.disabled = true;
+    els.gpsMsg.className = "msg";
+    els.gpsMsg.textContent = "Obteniendo ubicación…";
+    try {
+      pendingLocation = await getGpsLocation();
+      els.locCurrent.textContent = locationLabel(pendingLocation);
+      els.gpsMsg.textContent = "Ubicación detectada (pulsa Guardar)";
+    } catch (err) {
+      els.gpsMsg.className = "msg error";
+      els.gpsMsg.textContent = err.message || "No se pudo obtener la ubicación.";
+    } finally {
+      els.setGpsBtn.disabled = false;
+    }
+  });
+
+  els.testSoundBtn.addEventListener("click", () => playChime(Number(els.soundVolume.value) || 0.7));
+  els.soundVolume.addEventListener("input", () => { /* se aplica al guardar; el test usa el valor actual */ });
+
+  els.notifPermBtn.addEventListener("click", async () => {
+    if (!("Notification" in window)) { updateNotifMsg(); return; }
+    try {
+      const res = await Notification.requestPermission();
+      updateNotifMsg();
+      if (res === "granted") els.notificationsEnabled.checked = true;
+    } catch { updateNotifMsg(); }
+  });
+
+  els.clearWeatherBtn.addEventListener("click", () => {
+    try { localStorage.removeItem(WEATHER_CACHE_KEY); } catch { /* */ }
+    toast("Caché de clima borrada");
+    refreshWeather(true);
+  });
+
+  els.resetConfigBtn.addEventListener("click", () => {
+    if (!window.confirm("¿Restablecer toda la configuración? Se borrará también la ubicación guardada.")) return;
+    clearStoredConfig();
+    config = defaultConfig();
+    timer.setConfig(config);
+    timer.reset();
+    previewPseudo = null;
+    scrubbing = false;
+    weatherState = fallbackState(DEFAULT_LOCATION);
+    barsSignature = "";
+    closeSettings();
+    els.onboarding.hidden = false;
+    updateLabelsNow();
+    toast("Configuración restablecida");
+  });
+
+  els.form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const next = sanitizeConfig({
+      ...config,
+      location: pendingLocation !== undefined ? pendingLocation : config.location,
+      followLocation: els.followLocation.checked,
+      travelThresholdKm: Number(els.travelKm.value),
+      times: {
+        work: Number(els.workMin.value),
+        break: Number(els.breakMin.value),
+        longBreak: Number(els.longBreakMin.value),
+      },
+      longBreakInterval: Number(els.interval.value),
+      autoStartBreak: els.autoStartBreak.checked,
+      autoStartWork: els.autoStartWork.checked,
+      sounds: { enabled: els.soundsEnabled.checked, volume: Number(els.soundVolume.value) },
+      notifications: { enabled: els.notificationsEnabled.checked },
+      colors: {
+        Idle: els.colorIdle.value,
+        Work: els.colorWork.value,
+        Break: els.colorBreak.value,
+        LongBreak: els.colorLongBreak.value,
+        Paused: els.colorPaused.value,
+      },
+      weather: { refreshMinutes: Number(els.refreshMin.value) },
+    });
+    const locChanged = locCoordsKey(next.location) !== locCoordsKey(config.location);
+    config = saveConfig(next);
+    timer.setConfig(config);
+    applyTheme();
+    closeSettings();
+    if (locChanged) {
+      previewPseudo = null;
+      scrubbing = false;
+      weatherState = config.location ? (loadWeatherCache(config.location) || fallbackState(config.location)) : fallbackState(DEFAULT_LOCATION);
+      barsSignature = "";
+      updateLabelsNow();
+      if (config.location) {
+        els.onboarding.hidden = true;
+        refreshWeather(true);
+      } else {
+        els.onboarding.hidden = false;
+      }
+    }
+    toast("Configuración guardada");
+  });
+}
+
+// ---------------------------------------------------------------- bars HUD
+function buildBars() {
+  els.bars.innerHTML = "";
+  barsEls = [];
+  for (let i = 0; i < 24; i++) {
+    const b = document.createElement("span");
+    b.className = "bar";
+    els.bars.appendChild(b);
+    barsEls.push(b);
+  }
+}
+
+function updateBars(ctx, refHour) {
+  if (!weatherState) return;
+  const temps = weatherState.hourlyTemps?.length === 24 ? weatherState.hourlyTemps : new Array(24).fill(22);
+  const srP = weatherState.sunrise != null ? pseudoParts(weatherState.sunrise).hour : 6;
+  const ssP = weatherState.sunset != null ? pseudoParts(weatherState.sunset).hour : 18;
+  const sig = `${temps.join(",")}|${srP}|${ssP}|${refHour}|${timer.active ? 1 : 0}`;
+  if (sig === barSignature) return;
+  barSignature = sig;
+  let tmin = Math.min(...temps), tmax = Math.max(...temps);
+  const span = tmax - tmin;
+  for (let i = 0; i < 24; i++) {
+    const b = barsEls[i];
+    const bh = span < 0.8 ? 0.5 : (temps[i] - tmin) / span;
+    b.style.height = `${Math.round(14 + 86 * bh)}%`;
+    let cls = "bar";
+    if (i < srP || i > ssP) cls += " night";
+    if (!timer.active && i > refHour) cls += " future";
+    if (timer.active) cls += " pomo";
+    b.className = cls;
+  }
+}
+
+// --------------------------------------------------------------- HUD texts
+function updateLabelsNow() {
+  lastLabels = {};
+  if (!weatherState) return;
+  const ctx = buildRenderContext(weatherState, previewPseudo, Date.now());
+  updateHUD(ctx, Date.now());
+}
+
+function updateHUD(ctx, nowMs) {
+  const nowP = ctx.nowPseudo;
+  const active = timer.active;
+  applyTheme();
+
+  if (lastLabels.city !== weatherState.city) {
+    lastLabels.city = weatherState.city;
+    setText(els.city, weatherState.city || "—");
+  }
+  setText(els.condition, ctx.text);
+  setText(els.date, formatCityDate(nowP));
+
+  // Temperatura grande o cronómetro
+  if (active) {
+    els.tempWrap.classList.add("timer-active");
+    setText(els.temp, timer.timeTextAt(nowMs));
+  } else {
+    els.tempWrap.classList.remove("timer-active");
+    setText(els.temp, `${Math.round(ctx.temp)}°`);
+  }
+
+  // Etiqueta inferior
+  if (active) {
+    const paused = timer.paused && !timer.running;
+    els.timerLabel.classList.add("accent");
+    setText(els.timerLabel, paused ? "En pausa" : timer.modeLabel);
+    els.modeChip.hidden = paused;
+    if (!paused) {
+      const total = Math.max(1, timer.config.longBreakInterval || 4);
+      const done = timer.mode === "work" ? (timer.completedWork % total) + 1 : null;
+      setText(els.modeChip, done ? `Trabajo ${done}/${total}` : timer.modeLabel);
+    }
+  } else {
+    els.timerLabel.classList.remove("accent");
+    setText(els.timerLabel, formatCityTime(nowP, { hour12: config.display.hour12 }));
+    els.modeChip.hidden = true;
+  }
+
+  // Botones
+  const running = timer.running && !timer.paused;
+  els.iconPlay.hidden = running;
+  els.iconPause.hidden = !running;
+  els.btnPlay.classList.toggle("running", running);
+  els.btnReset.disabled = !active;
+
+  // Slider
+  els.timeline.disabled = active;
+  if (active) {
+    const pct = Math.round(timer.progressAt(nowMs) * 100);
+    if (!scrubbing) els.timeline.value = String(Math.round((pct / 100) * 1439));
+    els.timeline.style.setProperty("--fill", `${pct}%`);
+    els.statusPill.hidden = true;
+  } else {
+    const minutes = ctx.hour * 60 + ctx.minute;
+    if (!scrubbing) els.timeline.value = String(Math.min(1439, minutes));
+    const pct = Math.round((Math.min(1439, minutes) / 1439) * 100);
+    els.timeline.style.setProperty("--fill", `${pct}%`);
+    if (previewPseudo !== null) {
+      els.statusPill.hidden = false;
+      setText(els.statusPill, `Vista previa · ${formatCityTime(nowP, { hour12: config.display.hour12 })}`);
+    } else {
+      els.statusPill.hidden = true;
+    }
+  }
+
+  const refHour = active ? pseudoParts(cityNowPseudo(weatherState, nowMs)).hour : ctx.hour;
+  updateBars(ctx, refHour);
+}
+
+// ------------------------------------------------------------------- eventos
+function bindHUD() {
+  els.btnPlay.addEventListener("click", () => {
+    ensureAudio();
+    previewPseudo = null;
+    scrubbing = false;
+    timer.toggle(Date.now());
+    updateLabelsNow();
+  });
+  els.btnReset.addEventListener("click", () => {
+    if (timer.active) {
+      timer.reset();
+      previewPseudo = null;
+      scrubbing = false;
+      updateLabelsNow();
+    }
+  });
+
+  const beginScrub = () => {
+    if (timer.active) return;
+    scrubbing = true;
+  };
+  const updatePreview = () => {
+    if (timer.active || !weatherState) return;
+    scrubbing = true;
+    const nowP = cityNowPseudo(weatherState, Date.now());
+    const p = pseudoParts(nowP);
+    const base = Date.UTC(p.year, p.month - 1, p.day, 0, 0, 0);
+    previewPseudo = base + Number(els.timeline.value) * 60000;
+  };
+  const endScrub = () => {
+    if (!scrubbing) return;
+    scrubbing = false;
+    previewPseudo = null;
+  };
+  els.timeline.addEventListener("pointerdown", beginScrub);
+  els.timeline.addEventListener("input", updatePreview);
+  els.timeline.addEventListener("change", () => { updatePreview(); endScrub(); });
+  els.timeline.addEventListener("pointerup", endScrub);
+  els.timeline.addEventListener("pointercancel", endScrub);
+  els.timeline.addEventListener("blur", endScrub);
+  // Teclado: flechas disparan input y change
+  els.timeline.addEventListener("keydown", () => { if (!timer.active) scrubbing = true; });
+}
+
+function onVisibility() {
+  if (document.hidden) return;
+  if (weatherState && Date.now() - lastFetchAt >= config.weather.refreshMinutes * 60000) refreshWeather();
+  maybeTravelCheck();
+}
+
+function bindGlobal() {
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("online", () => { refreshWeather(); });
+  window.addEventListener("offline", () => { els.offlineBadge.textContent = "Sin conexión"; els.offlineBadge.hidden = false; });
+  els.dialog.addEventListener("click", (e) => { if (e.target === els.dialog) closeSettings(); });
+}
+
+// ------------------------------------------------------------- frame loop
+function frame(ts) {
+  requestAnimationFrame(frame);
+  if (document.hidden) return;
+  if (ts - lastFrameTs < 95) return; // ~10 fps
+  lastFrameTs = ts;
+  const nowMs = Date.now();
+  const alert = timer.tick(nowMs);
+  if (alert) handleAlert(alert.kind);
+  if (!weatherState) return;
+  let ctx;
+  try {
+    ctx = buildRenderContext(weatherState, previewPseudo, nowMs);
+    renderer.render(ctx, ts / 1000);
+  } catch (err) {
+    console.error("render error", err);
+    return;
+  }
+  applyBandColor();
+  updateHUD(ctx, nowMs);
+}
+
+// ------------------------------------------------------------------ inicio
+function registerSW() {
+  if (!("serviceWorker" in navigator)) return;
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => { /* sin SW: la app sigue funcionando */ });
+  });
+}
+
+function init() {
+  timer = new PomodoroTimer(config);
+  renderer = new SceneRenderer(els.canvas);
+  buildBars();
+  applyTheme();
+  initOnboarding();
+  bindSettings();
+  bindHUD();
+  bindGlobal();
+
+  const loc = effectiveLocation();
+  weatherState = config.location ? (loadWeatherCache(loc) || fallbackState(loc)) : fallbackState(loc);
+  if (!config.location) els.onboarding.hidden = false;
+  updateLabelsNow();
+  refreshWeather(true);
+  if (config.location && config.followLocation) maybeTravelCheck(true);
+  scheduleRefreshCheck();
+  registerSW();
+
+  if (!rafStarted) {
+    rafStarted = true;
+    requestAnimationFrame(frame);
+  }
+}
+
+if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+else init();
