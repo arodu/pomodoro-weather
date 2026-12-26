@@ -19,7 +19,7 @@ Status as of 2026-12-26. Reference: `../clima-pomodoro` (desktop).
 - [x] PWA icons (192/512/maskable/apple) derived from the original desktop icon (`assets/icon-source.png`).
 - [x] Responsive portrait + landscape/car layout: wide desktop-like world (Los Morros centered, extended hills/grove/reeds/lake), compact bottom HUD strip in landscape, `orientation: any`.
 - [x] Review fixes: `barSignature`, `refreshWeather` race with location change, `maybeTravelCheck` only with `granted` permission, keyboard slider, reset refreshes weather, empty numeric fields use defaults, pomodoro with chained schedule and interval tick.
-- [x] Node tests (17) + headless visual verification (4 sizes, 9 weathers) + offline.
+- [x] Node tests (22) + headless visual verification (portrait and landscape sizes, 9 weathers) + offline.
 
 ## Phase 2 — Scene parity and events (PENDING)
 
@@ -38,6 +38,7 @@ Status as of 2026-12-26. Reference: `../clima-pomodoro` (desktop).
 - [ ] “Install app” button/prompt (`beforeinstallprompt`) and iOS guide (Share → Add to Home Screen).
 - [ ] New SW version prompt (“Update”) and controlled reload.
 - [ ] Export/import settings (JSON) and reset location only.
+- [x] Language setting: English and Spanish UI (weather labels and dates too), default `auto` = browser language with English fallback; `<select>` in Settings; tests assert en/es key parity.
 - [ ] Units: optional °F; 12/24 h clock already exists in config (add a control in the dialog if desired).
 - [ ] Weather detail screen (feels-like temp, wind, rain prob.) and moon phase.
 - [ ] Accessibility: review contrast, ARIA roles for the slider and dialog, touch sizes; test on real Android (Chrome) and iOS Safari.

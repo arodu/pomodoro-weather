@@ -4,6 +4,7 @@
 // UTC shifted by utcOffsetSeconds, so we don't depend on the browser timezone).
 
 import { WEATHER_CACHE_KEY, DEFAULT_LOCATION } from "./config.js";
+import { translate } from "./i18n.js";
 
 export const GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search";
 export const FORECAST_URL = "https://api.open-meteo.com/v1/forecast";
@@ -59,12 +60,19 @@ export function formatCityTime(pseudoMs, { hour12 = false } = {}) {
   return suffix ? `${hh}:${mm} ${suffix}` : `${hh}:${mm}`;
 }
 
-const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = {
+  en: ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"],
+  es: ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"],
+};
+const MONTHS = {
+  en: ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+  es: ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"],
+};
 
-export function formatCityDate(pseudoMs) {
+export function formatCityDate(pseudoMs, lang = "en") {
+  const l = lang === "es" ? "es" : "en";
   const p = pseudoParts(pseudoMs);
-  return `${WEEKDAYS[p.weekday]} ${p.day} ${MONTHS[p.month - 1]}`;
+  return `${WEEKDAYS[l][p.weekday]} ${p.day} ${MONTHS[l][p.month - 1]}`;
 }
 
 export function monthOfPseudo(pseudoMs) {
@@ -72,33 +80,59 @@ export function monthOfPseudo(pseudoMs) {
 }
 
 // --------------------------------------------------------------- WMO → art
-// Scene parameters are identical to weather.py (desktop); labels in English.
-export function describeWeather(code, isDay, hour) {
-  if (code === null || code === undefined) return "No data";
+// Scene parameters are identical to weather.py (desktop); labels localized (en/es).
+const WEATHER_LABELS = {
+  en: {
+    noData: "No data", clearDay: "Clear", clearNight: "Clear night",
+    mainlyDay: "Mainly clear", mainlyNight: "Mainly clear night",
+    partly: "Partly cloudy", overcast: "Overcast", morningMist: "Morning mist", fog: "Fog",
+    drizzle: "Drizzle", freezingDrizzle: "Freezing drizzle",
+    lightRain: "Light rain", rain: "Rain", heavyRain: "Heavy rain", freezingRain: "Freezing rain",
+    lightSnow: "Light snow", snow: "Snow", heavySnow: "Heavy snow", snowGrains: "Snow grains",
+    rainShowers: "Rain showers", heavyRainShowers: "Heavy rain showers", violentRainShowers: "Violent rain showers",
+    snowShowers: "Snow showers", heavySnowShowers: "Heavy snow showers",
+    thunderstorm: "Thunderstorm", thunderstormHail: "Thunderstorm with hail", variable: "Variable",
+  },
+  es: {
+    noData: "Sin datos", clearDay: "Despejado", clearNight: "Noche despejada",
+    mainlyDay: "Mayormente despejado", mainlyNight: "Noche clara",
+    partly: "Parcialmente nublado", overcast: "Nublado", morningMist: "Bruma matinal", fog: "Niebla",
+    drizzle: "Llovizna", freezingDrizzle: "Llovizna helada",
+    lightRain: "Lluvia débil", rain: "Lluvia", heavyRain: "Lluvia fuerte", freezingRain: "Lluvia helada",
+    lightSnow: "Nieve débil", snow: "Nieve", heavySnow: "Nieve fuerte", snowGrains: "Granos de nieve",
+    rainShowers: "Chubascos", heavyRainShowers: "Chubascos fuertes", violentRainShowers: "Chubascos intensos",
+    snowShowers: "Chubascos de nieve", heavySnowShowers: "Chubascos de nieve fuertes",
+    thunderstorm: "Tormenta", thunderstormHail: "Tormenta con granizo", variable: "Variable",
+  },
+};
+
+export function describeWeather(code, isDay, hour, lang = "en") {
+  const L = WEATHER_LABELS[lang === "es" ? "es" : "en"];
+  if (code === null || code === undefined) return L.noData;
   code = Number(code);
-  if (code === 0) return isDay ? "Clear" : "Clear night";
-  if (code === 1) return isDay ? "Mainly clear" : "Mainly clear night";
-  if (code === 2) return "Partly cloudy";
-  if (code === 3) return "Overcast";
-  if (code === 45 || code === 48) return hour >= 5 && hour < 10 ? "Morning mist" : "Fog";
-  if ([51, 53, 55].includes(code)) return "Drizzle";
-  if ([56, 57].includes(code)) return "Freezing drizzle";
-  if (code === 61) return "Light rain";
-  if (code === 63) return "Rain";
-  if (code === 65) return "Heavy rain";
-  if ([66, 67].includes(code)) return "Freezing rain";
-  if (code === 71) return "Light snow";
-  if (code === 73) return "Snow";
-  if (code === 75) return "Heavy snow";
-  if (code === 77) return "Snow grains";
-  if (code === 80) return "Rain showers";
-  if (code === 81) return "Heavy rain showers";
-  if (code === 82) return "Violent rain showers";
-  if (code === 85) return "Snow showers";
-  if (code === 86) return "Heavy snow showers";
-  if (code === 95) return "Thunderstorm";
-  if (code === 96 || code === 99) return "Thunderstorm with hail";
-  return "Variable";
+  if (code === 0) return isDay ? L.clearDay : L.clearNight;
+  if (code === 1) return isDay ? L.mainlyDay : L.mainlyNight;
+  if (code === 2) return L.partly;
+  if (code === 3) return L.overcast;
+  if (code === 45 || code === 48) return hour >= 5 && hour < 10 ? L.morningMist : L.fog;
+  if ([51, 53, 55].includes(code)) return L.drizzle;
+  if ([56, 57].includes(code)) return L.freezingDrizzle;
+  if (code === 61) return L.lightRain;
+  if (code === 63) return L.rain;
+  if (code === 65) return L.heavyRain;
+  if ([66, 67].includes(code)) return L.freezingRain;
+  if (code === 71) return L.lightSnow;
+  if (code === 73) return L.snow;
+  if (code === 75) return L.heavySnow;
+  if (code === 77) return L.snowGrains;
+  if (code === 80) return L.rainShowers;
+  if (code === 81) return L.heavyRainShowers;
+  if (code === 82) return L.violentRainShowers;
+  if (code === 85) return L.snowShowers;
+  if (code === 86) return L.heavySnowShowers;
+  if (code === 95) return L.thunderstorm;
+  if (code === 96 || code === 99) return L.thunderstormHail;
+  return L.variable;
 }
 
 export function weatherConditions(code, cloudCoverPct, windKmh) {
@@ -376,7 +410,7 @@ export function loadWeatherCache(location, storage, nowMs = Date.now()) {
 // ---------------------------------------------------- render context
 // Builds the "env" (target time/weather) for the real time or for the
 // timeline preview (city pseudo-ms).
-export function buildRenderContext(state, previewPseudoMs = null, nowMs = Date.now()) {
+export function buildRenderContext(state, previewPseudoMs = null, nowMs = Date.now(), lang = "en") {
   const liveNow = cityNowPseudo(state, nowMs);
   const nowP = previewPseudoMs ?? liveNow;
   const p = pseudoParts(nowP);
@@ -405,8 +439,10 @@ export function buildRenderContext(state, previewPseudoMs = null, nowMs = Date.n
   const sunr = state.sunrise;
   const suns = state.sunset;
   const isDay = Boolean(sunr && suns && sunr <= nowP && nowP <= suns);
-  let text = describeWeather(code, isDay, hour);
-  if (!state.fetchedOk && state.error) text = state.error;
+  let text = describeWeather(code, isDay, hour, lang);
+  if (!state.fetchedOk && state.error) {
+    text = state.error === "Offline" ? translate(lang, "offline.short") : state.error;
+  }
   return {
     nowPseudo: nowP,
     hour,

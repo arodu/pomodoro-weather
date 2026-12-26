@@ -17,7 +17,7 @@ The service worker and geolocation require `localhost` or HTTPS (they do not wor
 Tests for the pure modules:
 
 ```bash
-npm test        # 17 tests (config, weather/WMO, pomodoro, cache, palettes, mocked fetch)
+npm test        # 22 tests (config, weather/WMO, i18n, portrait/landscape canvas size, pomodoro, cache, palettes, mocked fetch)
 ```
 
 ## Deploy to GitHub Pages
@@ -56,7 +56,8 @@ Everything uses relative paths (`./`), so it works the same at a domain root or 
 - **Location**:
   - First time (no saved location): prompts with a dialog (“Use my location” with GPS + reverse geocoding, search for a city, or use San Juan de los Morros).
   - **When traveling**: with “Update location automatically when I travel” enabled and geolocation permission granted, it checks the position when opening/returning to the tab; if it is more than `travelThresholdKm` away (25 km by default), it updates the location and weather on its own (at most one check every 15 min).
-- **Settings editable in the web app** (⚙ top right), saved in `localStorage` (`clima-pomodoro-pwa:config:v1`): location, auto-update while traveling and threshold, pomodoro timings and long-break interval, auto-start, sound/volume, notifications, accent colors, weather refresh minutes, clear cache and reset.
+- **Settings editable in the web app** (⚙ top right), saved in `localStorage` (`clima-pomodoro-pwa:config:v1`): language, location, auto-update while traveling and threshold, pomodoro timings and long-break interval, auto-start, sound/volume, notifications, accent colors, weather refresh minutes, clear cache and reset.
+- **Language**: English and Spanish. **Settings → Language** defaults to *Automatic (browser)*: Spanish if the browser prefers an `es-*` language, otherwise English (fallback). It can be forced to English or Español. Weather labels and dates are localized too.
 - **Pomodoro**: work/break/long break based on timestamps (survives background tabs; the alarm also sounds in the background and the phase schedule loses no time), pause/resume, reset, Web Audio alarm, browser notifications, progress bar and per-state colors.
 - **Timeline**: dragging the slider (or moving it with the keyboard; the preview returns on its own after ~2.6 s) shows a preview of that hour (interpolated temp/code/wind/weather), and on release the scene eases back to the real time.
 - **PWA**: `manifest.webmanifest`, service worker with shell precache (true offline), 192/512/maskable/apple icons derived from the desktop app's original icon (`assets/icon-source.png`), Fredoka font included (OFL).
@@ -73,6 +74,7 @@ js/app.js                  orchestration: weather, GPS/travel, UI, pomodoro, ren
 js/config.js               defaults, sanitization and localStorage persistence
 js/weather.js              Open-Meteo, WMO→scene, pseudo-UTC time, cache, distance
 js/pomodoro.js             pomodoro state machine
+js/i18n.js                 English/Spanish strings, browser language detection, translator
 js/scene.js                portrait hi-bit scene engine (Canvas + pixel buffer)
 js/palettes.js             base + Morros palettes (generated from the desktop app)
 assets/fonts/              Fredoka.ttf + OFL.txt
@@ -80,7 +82,7 @@ assets/icon-source.png     original desktop icon (source for PWA icons)
 assets/og-image.png        Open Graph / Twitter preview image (1200×630)
 assets/icon-*.png          icons generated with tools/gen_icons.py
 tools/                     gen_icons.py, export_palettes.py
-tests/smoke.mjs            Node tests for pure modules (17)
+tests/smoke.mjs            Node tests for pure modules (22)
 docs/PLAN.md               roadmap and desktop parity checklist
 docs/PORT_NOTES.md         technical port notes (algorithms, WMO, events, pitfalls)
 .github/workflows/pages.yml automatic deployment to GitHub Pages

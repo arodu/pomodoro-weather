@@ -43,6 +43,8 @@ export function defaultConfig() {
     sounds: { enabled: true, volume: 0.7 },
     notifications: { enabled: true },
     display: { hour12: false },
+    // "auto" = browser language (English fallback); "en" | "es"
+    language: "auto",
   };
 }
 
@@ -125,6 +127,7 @@ export function sanitizeConfig(input) {
   out.notifications = { enabled: n.enabled !== false };
   const disp = isObj(src.display) ? src.display : {};
   out.display = { hour12: disp.hour12 === true };
+  out.language = ["auto", "en", "es"].includes(src.language) ? src.language : "auto";
   return out;
 }
 

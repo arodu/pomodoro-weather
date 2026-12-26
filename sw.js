@@ -4,7 +4,7 @@
 //   the app caches the latest weather in localStorage.
 // IMPORTANT: when changing any shell file, bump VERSION to invalidate the cache.
 
-const VERSION = "clima-pomodoro-pwa-v6";
+const VERSION = "clima-pomodoro-pwa-v7";
 const SCOPE_URL = new URL("./", self.location.href).href;
 
 const SHELL = [
@@ -17,6 +17,7 @@ const SHELL = [
   "./js/pomodoro.js",
   "./js/scene.js",
   "./js/palettes.js",
+  "./js/i18n.js",
   "./manifest.webmanifest",
   "./assets/fonts/Fredoka.ttf",
   "./assets/fonts/OFL.txt",

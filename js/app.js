@@ -11,6 +11,7 @@ import {
 } from "./weather.js";
 import { PomodoroTimer } from "./pomodoro.js";
 import { SceneRenderer, sceneCanvasSize } from "./scene.js";
+import { makeTranslator, resolveLanguage } from "./i18n.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -38,6 +39,7 @@ const els = {
   colorIdle: $("colorIdle"), colorWork: $("colorWork"), colorBreak: $("colorBreak"),
   colorLongBreak: $("colorLongBreak"), colorPaused: $("colorPaused"),
   refreshMin: $("refreshMin"), clearWeatherBtn: $("clearWeatherBtn"), resetConfigBtn: $("resetConfigBtn"),
+  language: $("language"),
 };
 
 let config = loadConfig();
@@ -59,6 +61,8 @@ let barSignature = "";
 let lastLabels = {};
 let rafStarted = false;
 let lastFrameTs = 0;
+let lang = "en";
+let t = makeTranslator("en");
 const REFRESH_CHECK_MS = 20000;
 const TRAVEL_CHECK_GAP_MS = 15 * 60 * 1000;
 
@@ -74,12 +78,44 @@ function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
+// ---------------------------------------------------------------- language
+function browserLanguages() {
+  try {
+    if (navigator.languages && navigator.languages.length) return navigator.languages;
+    return navigator.language ? [navigator.language] : [];
+  } catch {
+    return [];
+  }
+}
+
+// Applies the current translator to every element marked with data-i18n*.
+function applyStaticTranslations() {
+  for (const el of document.querySelectorAll("[data-i18n]")) setText(el, t(el.getAttribute("data-i18n")));
+  for (const el of document.querySelectorAll("[data-i18n-aria-label]")) el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria-label")));
+  for (const el of document.querySelectorAll("[data-i18n-title]")) el.setAttribute("title", t(el.getAttribute("data-i18n-title")));
+  for (const el of document.querySelectorAll("[data-i18n-placeholder]")) el.setAttribute("placeholder", t(el.getAttribute("data-i18n-placeholder")));
+}
+
+// Resolves the effective UI language: "auto" -> browser language (English
+// fallback), or the fixed "en"/"es" setting. Refreshes every label.
+function applyLanguage() {
+  lang = resolveLanguage(config.language, browserLanguages());
+  t = makeTranslator(lang);
+  document.documentElement.lang = lang;
+  document.title = t("app.title");
+  const metaDesc = document.querySelector('meta[name="description"]');
+  if (metaDesc) metaDesc.setAttribute("content", t("app.description"));
+  applyStaticTranslations();
+  lastLabels = {};
+  if (weatherState) updateLabelsNow();
+}
+
 function effectiveLocation() {
   return config.location || DEFAULT_LOCATION;
 }
 
 function locationLabel(loc) {
-  if (!loc) return "No location";
+  if (!loc) return t("location.none");
   return loc.country ? `${loc.name}, ${loc.country}` : loc.name;
 }
 
@@ -140,14 +176,14 @@ function playChime(volume = 0.7) {
 
 function handleAlert(kind) {
   const isWork = kind === "work_finished";
-  const body = isWork ? "Work session finished! Take a break." : "Break finished! Back to work.";
+  const body = isWork ? t("alert.workBody") : t("alert.breakBody");
   if (config.notifications.enabled && "Notification" in window && Notification.permission === "granted") {
     try {
       new Notification("Pomodoro", { body, icon: "./assets/icon-192.png", tag: "clima-pomodoro" });
     } catch { /* some browsers require a SW; ignore */ }
   }
   if (config.sounds.enabled) playChime(config.sounds.volume);
-  toast(isWork ? "Work finished · break" : "Break finished");
+  toast(isWork ? t("alert.workToast") : t("alert.breakToast"));
 }
 
 // ------------------------------------------------------------------ weather
@@ -173,10 +209,10 @@ async function refreshWeather(force = false) {
       const cached = loadWeatherCache(loc);
       if (cached) {
         weatherState = cached;
-        els.offlineBadge.textContent = "Offline · cached data";
+        els.offlineBadge.textContent = t("offline.badge");
       } else {
         if (!weatherState || !weatherState.fetchedOk) weatherState = fallbackState(loc);
-        els.offlineBadge.textContent = "Offline";
+        els.offlineBadge.textContent = t("offline.short");
       }
       els.offlineBadge.hidden = false;
       updateLabelsNow();
@@ -202,17 +238,17 @@ function scheduleRefreshCheck() {
 function getGpsPosition({ timeout = 10000, maximumAge = 300000 } = {}) {
   return new Promise((resolve, reject) => {
     if (!("geolocation" in navigator)) {
-      reject(new Error("Geolocation is not available in this browser"));
+      reject(new Error(t("gps.unsupported")));
       return;
     }
     navigator.geolocation.getCurrentPosition(
       (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
       (err) => {
         const msg = err && err.code === 1
-          ? "Location permission denied. You can choose a city manually."
+          ? t("gps.denied")
           : err && err.code === 3
-            ? "Timed out while getting your location."
-            : "Could not get your location.";
+            ? t("gps.timeout")
+            : t("gps.failed");
         reject(new Error(msg));
       },
       { enableHighAccuracy: false, timeout, maximumAge }
@@ -250,7 +286,7 @@ async function maybeTravelCheck(force = false) {
     const loc = await reverseGeocode(coords.latitude, coords.longitude);
     if (locCoordsKey(loc) === locCoordsKey(config.location)) return;
     config = saveConfig({ ...config, location: loc });
-    toast(`Location updated: ${loc.name}`, 3200);
+    toast(t("location.updated", { name: loc.name }), 3200);
     weatherState = loadWeatherCache(loc) || fallbackState(loc);
     updateLabelsNow();
     refreshWeather(true);
@@ -263,7 +299,7 @@ async function applyLocationChoice(loc, { showToast = true } = {}) {
   weatherState = loadWeatherCache(loc) || fallbackState(loc);
   barSignature = "";
   updateLabelsNow();
-  if (showToast) toast(`Location: ${loc.name}`);
+  if (showToast) toast(t("location.set", { name: loc.name }));
   await refreshWeather(true);
 }
 
@@ -274,13 +310,13 @@ function bindSearch(input, btn, results, onPick) {
     const q = input.value.trim();
     if (q.length < 2) return;
     const my = ++seq;
-    results.innerHTML = '<p class="msg">Searching…</p>';
+    results.innerHTML = `<p class="msg">${t("search.searching")}</p>`;
     try {
       const list = await geocodeCity(q);
       if (my !== seq) return;
       results.innerHTML = "";
       if (!list.length) {
-        results.innerHTML = '<p class="msg">No results. Try another name.</p>';
+        results.innerHTML = `<p class="msg">${t("search.noResults")}</p>`;
         return;
       }
       for (const r of list.slice(0, 5)) {
@@ -292,7 +328,7 @@ function bindSearch(input, btn, results, onPick) {
         results.appendChild(b);
       }
     } catch {
-      if (my === seq) results.innerHTML = '<p class="msg error">Search failed. Check your connection.</p>';
+      if (my === seq) results.innerHTML = `<p class="msg error">${t("search.failed")}</p>`;
     }
   }
   btn.addEventListener("click", run);
@@ -316,14 +352,14 @@ function initOnboarding() {
   els.obUseGps.addEventListener("click", async () => {
     els.obUseGps.disabled = true;
     els.obMsg.className = "msg";
-    els.obMsg.textContent = "Getting location…";
+    els.obMsg.textContent = t("gps.getting");
     try {
       const loc = await getGpsLocation();
       els.obMsg.textContent = "";
       await applyLocationChoice(loc);
     } catch (err) {
       els.obMsg.className = "msg error";
-      els.obMsg.textContent = err.message || "Could not get your location.";
+      els.obMsg.textContent = err.message || t("gps.failed");
     } finally {
       els.obUseGps.disabled = false;
     }
@@ -345,6 +381,7 @@ function fillSettingsForm() {
   els.notifMsg.textContent = "";
   els.locSearch.value = "";
   els.locResults.innerHTML = "";
+  els.language.value = config.language;
   els.followLocation.checked = !!config.followLocation;
   els.travelKm.value = config.travelThresholdKm;
   els.workMin.value = config.times.work;
@@ -367,11 +404,11 @@ function fillSettingsForm() {
 
 function updateNotifMsg() {
   if (!("Notification" in window)) {
-    els.notifMsg.textContent = "No soportadas en este navegador";
+    els.notifMsg.textContent = t("notif.unsupported");
     return;
   }
   const p = Notification.permission;
-  els.notifMsg.textContent = p === "granted" ? "Permission granted" : p === "denied" ? "Permission denied (change it in your browser)" : "No permission yet";
+  els.notifMsg.textContent = p === "granted" ? t("notif.granted") : p === "denied" ? t("notif.denied") : t("notif.default");
 }
 
 function openSettings() {
@@ -393,7 +430,7 @@ function bindSettings() {
   bindSearch(els.locSearch, els.locSearchBtn, els.locResults, (r) => {
     pendingLocation = cityFromGeo(r);
     els.locCurrent.textContent = locationLabel(pendingLocation);
-    els.gpsMsg.textContent = "City selected (press Save)";
+    els.gpsMsg.textContent = t("location.citySelected");
     els.locSearch.value = "";
     els.locResults.innerHTML = "";
   });
@@ -401,14 +438,14 @@ function bindSettings() {
   els.setGpsBtn.addEventListener("click", async () => {
     els.setGpsBtn.disabled = true;
     els.gpsMsg.className = "msg";
-    els.gpsMsg.textContent = "Getting location…";
+    els.gpsMsg.textContent = t("gps.getting");
     try {
       pendingLocation = await getGpsLocation();
       els.locCurrent.textContent = locationLabel(pendingLocation);
-      els.gpsMsg.textContent = "Location detected (press Save)";
+      els.gpsMsg.textContent = t("location.detected");
     } catch (err) {
       els.gpsMsg.className = "msg error";
-      els.gpsMsg.textContent = err.message || "Could not get your location.";
+      els.gpsMsg.textContent = err.message || t("gps.failed");
     } finally {
       els.setGpsBtn.disabled = false;
     }
@@ -428,12 +465,12 @@ function bindSettings() {
 
   els.clearWeatherBtn.addEventListener("click", () => {
     try { localStorage.removeItem(WEATHER_CACHE_KEY); } catch { /* */ }
-    toast("Weather cache cleared");
+    toast(t("cache.cleared"));
     refreshWeather(true);
   });
 
   els.resetConfigBtn.addEventListener("click", () => {
-    if (!window.confirm("Reset all settings? Your saved location will also be deleted.")) return;
+    if (!window.confirm(t("reset.confirm"))) return;
     clearStoredConfig();
     config = defaultConfig();
     timer.setConfig(config);
@@ -444,9 +481,9 @@ function bindSettings() {
     barSignature = "";
     closeSettings();
     els.onboarding.hidden = false;
-    updateLabelsNow();
+    applyLanguage();
     refreshWeather(true);
-    toast("Settings reset");
+    toast(t("settings.resetDone"));
   });
 
   els.form.addEventListener("submit", (e) => {
@@ -474,10 +511,12 @@ function bindSettings() {
         Paused: els.colorPaused.value,
       },
       weather: { refreshMinutes: Number(els.refreshMin.value) },
+      language: els.language.value,
     });
     const locChanged = locCoordsKey(next.location) !== locCoordsKey(config.location);
     config = saveConfig(next);
     timer.setConfig(config);
+    applyLanguage();
     applyTheme();
     closeSettings();
     if (locChanged) {
@@ -493,7 +532,7 @@ function bindSettings() {
         els.onboarding.hidden = false;
       }
     }
-    toast("Settings saved");
+    toast(t("settings.saved"));
   });
 }
 
@@ -535,7 +574,7 @@ function updateBars(ctx, refHour) {
 function updateLabelsNow() {
   lastLabels = {};
   if (!weatherState) return;
-  const ctx = buildRenderContext(weatherState, previewPseudo, Date.now());
+  const ctx = buildRenderContext(weatherState, previewPseudo, Date.now(), lang);
   updateHUD(ctx, Date.now());
 }
 
@@ -549,7 +588,7 @@ function updateHUD(ctx, nowMs) {
     setText(els.city, weatherState.city || "—");
   }
   setText(els.condition, ctx.text);
-  setText(els.date, formatCityDate(nowP));
+  setText(els.date, formatCityDate(nowP, lang));
 
   // Large temperature or countdown timer
   if (active) {
@@ -564,12 +603,12 @@ function updateHUD(ctx, nowMs) {
   if (active) {
     const paused = timer.paused && !timer.running;
     els.timerLabel.classList.add("accent");
-    setText(els.timerLabel, paused ? "Paused" : timer.modeLabel);
+    setText(els.timerLabel, paused ? t("timer.paused") : t("mode." + timer.mode));
     els.modeChip.hidden = paused;
     if (!paused) {
       const total = Math.max(1, timer.config.longBreakInterval || 4);
       const done = timer.mode === "work" ? (timer.completedWork % total) + 1 : null;
-      setText(els.modeChip, done ? `Work ${done}/${total}` : timer.modeLabel);
+      setText(els.modeChip, done ? t("timer.workChip", { done, total }) : t("mode." + timer.mode));
     }
   } else {
     els.timerLabel.classList.remove("accent");
@@ -598,7 +637,7 @@ function updateHUD(ctx, nowMs) {
     els.timeline.style.setProperty("--fill", `${pct}%`);
     if (previewPseudo !== null) {
       els.statusPill.hidden = false;
-      setText(els.statusPill, `Preview · ${formatCityTime(nowP, { hour12: config.display.hour12 })}`);
+      setText(els.statusPill, t("timeline.preview", { time: formatCityTime(nowP, { hour12: config.display.hour12 }) }));
     } else {
       els.statusPill.hidden = true;
     }
@@ -690,7 +729,7 @@ function onVisibility() {
 function bindGlobal() {
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("online", () => { refreshWeather(); });
-  window.addEventListener("offline", () => { els.offlineBadge.textContent = "Offline"; els.offlineBadge.hidden = false; });
+  window.addEventListener("offline", () => { els.offlineBadge.textContent = t("offline.short"); els.offlineBadge.hidden = false; });
   els.dialog.addEventListener("click", (e) => { if (e.target === els.dialog) closeSettings(); });
   let resizeTimer = null;
   window.addEventListener("resize", () => {
@@ -732,7 +771,7 @@ function frame(ts) {
   if (!weatherState) return;
   let ctx;
   try {
-    ctx = buildRenderContext(weatherState, previewPseudo, nowMs);
+    ctx = buildRenderContext(weatherState, previewPseudo, nowMs, lang);
     renderer.render(ctx, ts / 1000);
   } catch (err) {
     console.error("render error", err);
@@ -763,7 +802,7 @@ function init() {
   const loc = effectiveLocation();
   weatherState = config.location ? (loadWeatherCache(loc) || fallbackState(loc)) : fallbackState(loc);
   if (!config.location) els.onboarding.hidden = false;
-  updateLabelsNow();
+  applyLanguage();
   refreshWeather(true);
   if (config.location && config.followLocation) maybeTravelCheck(true);
   scheduleRefreshCheck();

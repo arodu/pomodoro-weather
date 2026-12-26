@@ -307,7 +307,7 @@ body {
 }
 .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: rgba(255, 255, 255, 0.1); }
 .search-row { display: flex; gap: 8px; }
-input[type="search"], input[type="number"], input[type="text"] {
+input[type="search"], input[type="number"], input[type="text"], select {
   width: 100%;
   min-height: 38px;
   background: var(--panel-2);
@@ -318,6 +318,9 @@ input[type="search"], input[type="number"], input[type="text"] {
   font: inherit;
   font-size: 14px;
 }
+.group label.field-inline > span { flex: 1 1 auto; min-width: 0; }
+.group label.field-inline select { flex: 0 0 auto; width: auto; min-width: 160px; }
+.grid3 label > span { display: block; }
 input:focus-visible, button:focus-visible, select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;

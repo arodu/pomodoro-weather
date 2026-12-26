@@ -11,7 +11,10 @@ import {
 } from "../js/weather.js";
 import { PomodoroTimer } from "../js/pomodoro.js";
 import { buildPalettes, blendPal, PALETTE_NAMES, PALETTE_KEYS, BASE_PALETTES_HEX } from "../js/palettes.js";
-import { moonPhaseFraction } from "../js/scene.js";
+import { moonPhaseFraction, sceneCanvasSize } from "../js/scene.js";
+import {
+  SUPPORTED_LANGS, STRINGS, detectBrowserLanguage, resolveLanguage, translate, makeTranslator,
+} from "../js/i18n.js";
 
 let passed = 0;
 function test(name, fn) {
@@ -62,6 +65,14 @@ test("empty numeric fields use the default value (not the minimum)", () => {
   assert.equal(s.weather.refreshMinutes, 10);
   assert.equal(s.sounds.volume, 0.7);
 });
+test("language setting: default auto, accepts auto/en/es only", () => {
+  assert.equal(defaultConfig().language, "auto");
+  assert.equal(sanitizeConfig({}).language, "auto");
+  assert.equal(sanitizeConfig({ language: "es" }).language, "es");
+  assert.equal(sanitizeConfig({ language: "en" }).language, "en");
+  assert.equal(sanitizeConfig({ language: "fr" }).language, "auto");
+  assert.equal(sanitizeConfig({ language: "auto" }).language, "auto");
+});
 test("localStorage load/save", () => {
   const mem = new Map();
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
@@ -85,6 +96,19 @@ test("day/night descriptions", () => {
   assert.equal(describeWeather(63, true, 12), "Rain");
   assert.equal(describeWeather(95, true, 12), "Thunderstorm");
   assert.equal(describeWeather(null, true, 12), "No data");
+});
+test("Spanish descriptions and dates", () => {
+  assert.equal(describeWeather(0, true, 12, "es"), "Despejado");
+  assert.equal(describeWeather(0, false, 23, "es"), "Noche despejada");
+  assert.equal(describeWeather(1, false, 23, "es"), "Noche clara");
+  assert.equal(describeWeather(3, true, 12, "es"), "Nublado");
+  assert.equal(describeWeather(45, true, 6, "es"), "Bruma matinal");
+  assert.equal(describeWeather(45, true, 18, "es"), "Niebla");
+  assert.equal(describeWeather(63, true, 12, "es"), "Lluvia");
+  assert.equal(describeWeather(95, true, 12, "es"), "Tormenta");
+  assert.equal(describeWeather(null, true, 12, "es"), "Sin datos");
+  assert.equal(describeWeather(0, true, 12), "Clear"); // default English
+  assert.equal(formatCityDate(parseCityIso("2026-12-25T18:16"), "es"), "vie 25 dic");
 });
 test("condition mapping", () => {
   const c = weatherConditions(63, 92, 55);
@@ -117,6 +141,8 @@ test("offline fallback uses the city offset", () => {
   assert.ok(Math.abs((nowP - live) / 3600000 + 4) < 0.01);
   const ctx = buildRenderContext(st, null, Date.now());
   assert.equal(ctx.text, "Offline");
+  const ctxEs = buildRenderContext(st, null, Date.now(), "es");
+  assert.equal(ctxEs.text, "Sin conexión");
 });
 
 console.log("render context");
@@ -141,6 +167,40 @@ test("preview interpolates temperature and uses cloud cover from the code", () =
   assert.ok(Math.abs(ctx.temp - 28.75) < 1e-6);
   assert.equal(ctx.text, "Overcast");
   assert.equal(ctx.isPreview, true);
+});
+
+console.log("i18n");
+test("language resolution: browser first, English fallback", () => {
+  assert.deepEqual(SUPPORTED_LANGS, ["en", "es"]);
+  assert.equal(detectBrowserLanguage(["fr-FR", "es-MX", "en-US"]), "es");
+  assert.equal(detectBrowserLanguage(["pt-BR", "en-GB"]), "en");
+  assert.equal(detectBrowserLanguage(["fr", "de"]), "en");
+  assert.equal(detectBrowserLanguage([]), "en");
+  assert.equal(detectBrowserLanguage("es-AR"), "es");
+  assert.equal(resolveLanguage("auto", ["es-ES", "en"]), "es");
+  assert.equal(resolveLanguage("auto", ["fr-FR"]), "en");
+  assert.equal(resolveLanguage("en", ["es-ES"]), "en");
+  assert.equal(resolveLanguage("es", ["en-US"]), "es");
+  assert.equal(resolveLanguage(undefined, ["es-ES"]), "es");
+});
+test("translations: placeholders, fallback and complete tables", () => {
+  assert.equal(translate("es", "location.updated", { name: "Caracas" }), "Ubicación actualizada: Caracas");
+  assert.equal(translate("en", "timeline.preview", { time: "17:40" }), "Preview · 17:40");
+  assert.equal(translate("en", "missing.key"), "missing.key");
+  assert.equal(makeTranslator("fr")("settings.saved"), "Settings saved"); // unknown lang -> English
+  const esKeys = Object.keys(STRINGS.es);
+  const enKeys = Object.keys(STRINGS.en);
+  for (const k of enKeys) assert.ok(k in STRINGS.es, `missing es key ${k}`);
+  for (const k of esKeys) assert.ok(k in STRINGS.en, `missing en key ${k}`);
+  assert.equal(esKeys.length, enKeys.length);
+});
+test("sceneCanvasSize: portrait vs landscape", () => {
+  assert.deepEqual(sceneCanvasSize(390 / 844, 844), { width: 240, height: 519 });
+  assert.deepEqual(sceneCanvasSize(360 / 640, 640), { width: 240, height: 427 });
+  assert.deepEqual(sceneCanvasSize(1280 / 720, 720), { width: 640, height: 360 });
+  assert.deepEqual(sceneCanvasSize(800 / 480, 480), { width: 400, height: 240 });
+  assert.deepEqual(sceneCanvasSize(1920 / 1080, 1080), { width: 747, height: 420 });
+  assert.deepEqual(sceneCanvasSize(1200 / 630, 630), { width: 600, height: 315 });
 });
 
 console.log("distance / travel");
