@@ -60,6 +60,7 @@ Everything uses relative paths (`./`), so it works the same at a domain root or 
 - **Pomodoro**: work/break/long break based on timestamps (survives background tabs; the alarm also sounds in the background and the phase schedule loses no time), pause/resume, reset, Web Audio alarm, browser notifications, progress bar and per-state colors.
 - **Timeline**: dragging the slider (or moving it with the keyboard; the preview returns on its own after ~2.6 s) shows a preview of that hour (interpolated temp/code/wind/weather), and on release the scene eases back to the real time.
 - **PWA**: `manifest.webmanifest`, service worker with shell precache (true offline), 192/512/maskable/apple icons derived from the desktop app's original icon (`assets/icon-source.png`), Fredoka font included (OFL).
+- **Link previews**: Open Graph + Twitter Card meta tags in `index.html` with a 1200×630 `assets/og-image.png` (captured from the real landscape app) so WhatsApp/Telegram/X show a rich preview of `https://arodu.github.io/pomodoro-weather/`.
 
 ## Structure
 
@@ -76,6 +77,7 @@ js/scene.js                portrait hi-bit scene engine (Canvas + pixel buffer)
 js/palettes.js             base + Morros palettes (generated from the desktop app)
 assets/fonts/              Fredoka.ttf + OFL.txt
 assets/icon-source.png     original desktop icon (source for PWA icons)
+assets/og-image.png        Open Graph / Twitter preview image (1200×630)
 assets/icon-*.png          icons generated with tools/gen_icons.py
 tools/                     gen_icons.py, export_palettes.py
 tests/smoke.mjs            Node tests for pure modules (17)

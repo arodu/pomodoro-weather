@@ -53,6 +53,7 @@ See the detailed checklist in `docs/PLAN.md`. Summary: the base works; still mis
 ## Known pitfalls
 
 - `hidden` on SVG does not hide it by itself: there is a global `[hidden]{display:none!important}` rule in CSS.
+- Open Graph/Twitter meta tags in `index.html` use absolute URLs (`https://arodu.github.io/pomodoro-weather/...`); update them if the repo/domain changes. `assets/og-image.png` (1200×630) is a real-app landscape capture.
 - Old headless Chrome in the SW cache: after changing the shell, bump `VERSION` or use a clean profile in tests.
 - Open-Meteo geocoding may not respond on some networks: `geocodeCity` shows an error and the flow allows GPS or the default city; the forecast does work with coordinates.
 - The slider preview uses the city's local day (pseudo-UTC midnight), not the browser date.
