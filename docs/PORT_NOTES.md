@@ -50,7 +50,7 @@ Reference: `../clima-pomodoro`. This document summarizes what was ported, where 
 
 - `manifest.webmanifest`: `start_url:"./"`, `scope:"./"`, `display:"standalone"`, `orientation:"portrait-primary"`, 192/512/maskable icons.
 - `sw.js`: `VERSION` (bump when the shell changes), `SHELL` with relative paths resolved against `SCOPE_URL`; navigation → cached `index.html`; same-origin static cache-first + background update; cross-origin requests (APIs) are not intercepted.
-- Workflow `.github/workflows/pages.yml`: on push to `main`, configures Pages (with `enablement: true`, so it enables the GitHub Actions source if needed), uploads the root as an artifact and deploys with `actions/deploy-pages`. Site URL: `https://arodu.github.io/pomodoro-weather/`.
+- Workflow `.github/workflows/pages.yml`: on push to `main`, configures Pages, uploads the root as an artifact and deploys with `actions/deploy-pages`. The repository's Pages source must be set once to GitHub Actions in Settings → Pages (`configure-pages` cannot enable Pages with the default `GITHUB_TOKEN`). Site URL: `https://arodu.github.io/pomodoro-weather/`.
 - Icons: `python3 tools/gen_icons.py` (Pillow) starts from `assets/icon-source.png` (a copy of `../clima-pomodoro/resources/icon.png`, the original pixel-art icon): 512 = 2× NEAREST, 192 and 180 = LANCZOS, and maskable 512 with the art at ~80 % over a blurred background of the icon itself (no seams).
 - Palettes: `python3 tools/export_palettes.py` reads `../clima-pomodoro/scene_core.py` and `landscapes/morros.py` and regenerates `js/palettes.js`.
 - Render loop: ~10 fps (`requestAnimationFrame` throttled to 95 ms; paused with `document.hidden`). Cost measured in headless Chrome: ~3.6 ms/frame clear and ~5.9 ms in a storm.

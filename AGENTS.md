@@ -19,7 +19,7 @@ Installable PWA (browser + Android) of the `../clima-pomodoro` widget (weather +
 - **Pomodoro based on deadlines** (`Date.now()`), never by counting ticks. Survives background tabs.
 - **Dates**: today is 2026-12-26; do not hardcode dates outside events (eclipses/fireworks).
 - **Language**: UI, docs and comments in English.
-- **Git**: atomic commits on `main`; do not push unless the user asks. Remote: `origin` = `git@github.com:arodu/pomodoro-weather.git`; Pages site: `https://arodu.github.io/pomodoro-weather/`.
+- **Git**: atomic commits on `main`; do not push unless the user asks. Remote: `origin` = `git@github.com:arodu/pomodoro-weather.git`; Pages site: `https://arodu.github.io/pomodoro-weather/` (requires Pages source = GitHub Actions, set once in repo Settings).
 
 ## Code map
 

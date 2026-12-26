@@ -30,11 +30,13 @@ The repository is linked as `origin` (`git@github.com:arodu/pomodoro-weather.git
    git push -u origin main
    ```
 
-2. The workflow `.github/workflows/pages.yml` runs on every push to `main`. It enables Pages
-   (Source: GitHub Actions) if needed and publishes the repository root as a static site.
-   If Pages is not enabled automatically, set **Settings → Pages → Build and deployment →
-   Source: GitHub Actions** once.
-3. The app is available at `https://arodu.github.io/pomodoro-weather/`.
+2. Enable Pages once: on GitHub go to **Settings → Pages → Build and deployment →
+   Source: GitHub Actions** (a user with admin rights must do this; the workflow's
+   `GITHUB_TOKEN` cannot enable Pages by itself).
+3. The workflow `.github/workflows/pages.yml` runs on every push to `main` and publishes the
+   repository root as a static site. If it already ran before Pages was enabled, re-run it
+   from **Actions → Deploy PWA to GitHub Pages → Re-run all jobs** (or push any commit).
+4. The app is available at `https://arodu.github.io/pomodoro-weather/`.
 
 Everything uses relative paths (`./`), so it works the same at a domain root or under a project subpath. `.nojekyll` prevents Jekyll from processing the files.
 
