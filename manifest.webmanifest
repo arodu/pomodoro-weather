@@ -7,7 +7,7 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "orientation": "portrait-primary",
+  "orientation": "any",
   "background_color": "#061121",
   "theme_color": "#0a2230",
   "categories": ["weather", "productivity", "lifestyle"],

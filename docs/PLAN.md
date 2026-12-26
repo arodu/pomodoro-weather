@@ -17,6 +17,7 @@ Status as of 2026-12-26. Reference: `../clima-pomodoro` (desktop).
 - [x] Scene weather: rain, snow, hail in strong storms, banded fog, lightning, rainbow with rain prob. ≥60 %, shooting stars, fireworks (24/25/31 Dec, 1 Jan).
 - [x] Smooth weather and time transitions (no restarts; clouds do not pop in).
 - [x] PWA icons (192/512/maskable/apple) derived from the original desktop icon (`assets/icon-source.png`).
+- [x] Responsive portrait + landscape/car layout: wide desktop-like world (Los Morros centered, extended hills/grove/reeds/lake), compact bottom HUD strip in landscape, `orientation: any`.
 - [x] Review fixes: `barSignature`, `refreshWeather` race with location change, `maybeTravelCheck` only with `granted` permission, keyboard slider, reset refreshes weather, empty numeric fields use defaults, pomodoro with chained schedule and interval tick.
 - [x] Node tests (17) + headless visual verification (4 sizes, 9 weathers) + offline.
 

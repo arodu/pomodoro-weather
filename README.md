@@ -1,6 +1,6 @@
 # Weather Pomodoro PWA
 
-Widget for **weather + pomodoro + hi-bit pixel-art landscape of Los Morros de San Juan**, ported to an **installable PWA** (browser and Android) from the desktop app `../clima-pomodoro`. Optimized for **portrait screens** (mobile first), with no backend and ready for **GitHub Pages**.
+Widget for **weather + pomodoro + hi-bit pixel-art landscape of Los Morros de San Juan**, ported to an **installable PWA** (browser and Android) from the desktop app `../clima-pomodoro`. Responsive layout: optimized for **portrait phones** and also adapts to **landscape / car screens** (wide desktop-like scene + compact HUD strip). No backend, ready for **GitHub Pages**.
 
 > Status: complete functional base (portrait scene faithful to the desktop app, real weather, location/GPS, settings in `localStorage`, pomodoro, offline PWA). Details on what remains for full parity with the desktop app are in [`docs/PLAN.md`](docs/PLAN.md).
 
@@ -42,7 +42,9 @@ Everything uses relative paths (`./`), so it works the same at a domain root or 
 
 ## What it does today
 
-- **Portrait hi-bit scene** (`240×H` logical pixels, H between 420 and 600 depending on the phone's aspect ratio —520 on 390×844—, canvas scaled with `image-rendering: pixelated`):
+- **Responsive hi-bit scene** (canvas scaled with `image-rendering: pixelated`):
+  - **Portrait phones**: `240×H` logical pixels, H between 420 and 600 depending on the aspect ratio (520 on 390×844).
+  - **Landscape / car screens**: desktop-widget proportions in a world 210 logical units tall (horizon at 46 %, lake/bank at 73 %) widened horizontally (W = H × aspect); the classic Los Morros scene stays centered and rolling hills, grove, reeds and lake extend to both sides. HUD becomes a compact single strip at the bottom (timer + controls | timeline | hourly bars). `orientation: any` in the manifest.
   - flat-band sky with *ordered Bayer* seams, sun/moon with phases, stars.
   - **The full Los Morros** (mogote, twin tower/El Faro, saddle, dome-plateau, fin and small hill), hills, Bayer haze and snow on the peaks.
   - lake with geometric reflection (sky, mountains, clouds and cabin), horizon line, sun/moon column with tabs and waves; ripples and elliptical rain rings.

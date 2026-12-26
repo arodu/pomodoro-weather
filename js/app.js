@@ -10,7 +10,7 @@ import {
   formatCityDate, shouldRelocate,
 } from "./weather.js";
 import { PomodoroTimer } from "./pomodoro.js";
-import { SceneRenderer } from "./scene.js";
+import { SceneRenderer, sceneCanvasSize } from "./scene.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -702,15 +702,16 @@ function bindGlobal() {
   });
 }
 
-// Fits the scene's logical height to the container's real height so the
-// framing (sky / Los Morros / lake / foreground) fits without odd crops.
+// Fits the scene canvas to the container's real aspect ratio: portrait phones
+// get 240xH (H 420..600) and landscape/wide screens get a desktop-like wide
+// world (H 360, W = 360 * aspect) with the classic scene centered.
 function fitRenderer() {
   const app = document.getElementById("app");
   const w = app ? app.clientWidth : 0, h = app ? app.clientHeight : 0;
   const aspect = w > 0 && h > 0 ? w / h : 240 / 520;
-  const logicalH = Math.max(420, Math.min(600, Math.round(240 / aspect)));
-  if (renderer && Math.abs(renderer.H - logicalH) <= 6) return;
-  renderer = new SceneRenderer(els.canvas, logicalH);
+  const size = sceneCanvasSize(aspect, h);
+  if (renderer && renderer.W === size.width && renderer.H === size.height) return;
+  renderer = new SceneRenderer(els.canvas, size);
 }
 
 // ------------------------------------------------------------- frame loop

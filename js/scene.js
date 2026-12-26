@@ -1,4 +1,5 @@
-// VERTICAL hi-bit scene engine (240x520 logical pixels) for the PWA.
+// Responsive hi-bit scene engine for the PWA: portrait 240xH (phone) or
+// landscape Wx360 (car / desktop screens) built like the desktop widget.
 // Ports the desktop scene (scene.py + landscapes/morros.py):
 //  - flat-band sky with ordered Bayer seams, phased sun/moon, stars
 //  - cel-shaded clouds with a flat base and lifecycle (enter from the edge)
@@ -14,13 +15,19 @@ import { buildPalettes, PALETTE_NAMES, PALETTE_KEYS, UNADJUSTED_KEYS, mix } from
 import { pseudoParts } from "./weather.js";
 
 export const VIEW_W = 240;
-export const VIEW_H = 520;      // default logical height (~9:19.5); adapts to the real height
-export const HORIZON_RATIO = 238 / 520; // waterline (~46 % of height, like desktop)
-export const BAND_RATIO = 420 / 520;    // end of lake / foreground bank (~81 %)
+export const VIEW_H = 520;      // default portrait canvas (~9:19.5)
+export const HORIZON_RATIO = 238 / 520; // portrait waterline (~46 % of height, like desktop)
+export const BAND_RATIO = 420 / 520;    // portrait end of lake / foreground bank (~81 %)
 export const HORIZON = Math.round(VIEW_H * HORIZON_RATIO);
 export const BAND_TOP = Math.round(VIEW_H * BAND_RATIO);
 export const WATER_BOTTOM = BAND_TOP; // legacy alias
-export const REF_W = 210;
+export const REF_W = 210;              // classic scene width in logical units
+// Landscape mode works in a 210-logical-tall world like the desktop widget
+// (horizon at 96, lake/band boundary at 153) and extends it horizontally.
+export const LAND_HORIZON = 96;
+export const LAND_BAND = 153;
+export const LAND_HEIGHT = 360;        // default landscape canvas height in pixels
+export const LANDSCAPE_ASPECT = 0.8;   // aspect >= 0.8 -> landscape/world-wide layout
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const clamp01 = (v) => clamp(v, 0, 1);
@@ -90,17 +97,47 @@ export function moonPhaseFraction(utcMs) {
 // Copy the extra palettes (hex keys already converted by buildPalettes)
 const BASE_PALETTES = buildPalettes();
 
+// Canvas size for a given container aspect ratio:
+//  - portrait (< 0.8): 240 x H logical pixels, H in [420, 600] (phone framing)
+//  - landscape/world-wide (>= 0.8): H ~ viewHeight/2 (240..420) so pixels scale
+//    by a crisp ~2x on the real screen, W = H * aspect (max 1280)
+export function sceneCanvasSize(aspect, viewHeight = 0) {
+  const a = Number(aspect) > 0 ? Number(aspect) : VIEW_W / VIEW_H;
+  if (a >= LANDSCAPE_ASPECT) {
+    const height = clamp(Math.round((Number(viewHeight) || LAND_HEIGHT * 2) / 2), 240, 420);
+    const width = clamp(Math.round(height * a), 280, 1280);
+    return { width, height };
+  }
+  const height = clamp(Math.round(VIEW_W / a), 420, 600);
+  return { width: VIEW_W, height };
+}
+
 export class SceneRenderer {
-  constructor(canvas, logicalHeight = VIEW_H) {
+  constructor(canvas, size = {}) {
     this.canvas = canvas;
-    this.W = VIEW_W;
-    // Logical height adapts to the container's real height (e.g. 16:9 phones
-    // use ~427 instead of 520) so the framing doesn't crop the foreground.
-    this.H = clamp(Math.round(Number(logicalHeight) || VIEW_H), 420, 600);
-    this.HOR = Math.round(this.H * HORIZON_RATIO);
-    this.WB = Math.round(this.H * BAND_RATIO);
-    this.S = this.W / REF_W;
-    this.px = (v) => Math.round(v * this.S);
+    let width = Math.round(Number(size.width) || 0);
+    let height = Math.round(Number(size.height) || 0);
+    if (!width && !height) { width = VIEW_W; height = VIEW_H; }
+    else if (!width) width = Math.round((height * VIEW_W) / VIEW_H);
+    else if (!height) height = Math.round((width * VIEW_H) / VIEW_W);
+    this.W = clamp(width, 200, 1400);
+    this.H = clamp(height, 200, 700);
+    // In landscape the scene uses the desktop widget proportions in a taller
+    // "world" of 210 logical units and widens it horizontally (LW logical).
+    this.landscape = this.W / this.H >= LANDSCAPE_ASPECT;
+    if (this.landscape) {
+      this.S = this.H / REF_W;
+      this.HOR = Math.round(LAND_HORIZON * this.S);
+      this.WB = Math.round(LAND_BAND * this.S);
+    } else {
+      this.S = this.W / REF_W;
+      this.HOR = Math.round(this.H * HORIZON_RATIO);
+      this.WB = Math.round(this.H * BAND_RATIO);
+    }
+    this.px = (v) => Math.round(v * this.S);          // logical size -> canvas px
+    this.LW = this.W / this.S;                        // world width in logical units
+    this.X0 = (this.LW - REF_W) / 2;                  // classic layout offset inside the world
+    this.tx = (v) => (this.X0 + v) * this.S;          // classic logical x -> canvas px (float)
     this.ctx = canvas.getContext("2d");
     canvas.width = this.W;
     canvas.height = this.H;
@@ -137,7 +174,9 @@ export class SceneRenderer {
   _initStars() {
     const r = makeRng(1919);
     this.stars = [];
-    for (let i = 0; i < 110; i++) {
+    // Keep the same star density in the wider landscape sky.
+    const nStars = Math.max(110, Math.round((110 * this.W * this.HOR) / (VIEW_W * HORIZON)));
+    for (let i = 0; i < nStars; i++) {
       this.stars.push({
         x: Math.floor(2 + r() * (this.W - 4)),
         y: Math.floor(3 + Math.pow(r(), 1.32) * (this.HOR - 24)),
@@ -279,25 +318,43 @@ export class SceneRenderer {
       [7, 48.0, 103, 0.44],
     ];
     const skyScale = this.HOR / HORIZON;
-    this.cloudInstances = layout.map(([spI, x0, y, sp], idx) => ({
-      sprite: spI % n,
-      x0: x0 * s,
-      y: Math.round(y * skyScale),
-      speed: sp * s,
-      // Entry speed from the edge when the cloud forms
-      enterSpeed: (26.0 + 2.5 * (idx % 4)) * s,
-    }));
+    // In landscape the 8-cloud layout is repeated every 210 logical units so
+    // the wider sky gets more clouds (portrait keeps exactly 8 instances).
+    const reps = Math.max(1, Math.ceil(this.LW / REF_W));
+    const instances = [];
+    let idx = 0;
+    for (let rp = 0; rp < reps; rp++) {
+      for (const [spI, x0, y, sp] of layout) {
+        const xr = x0 + rp * REF_W;
+        if (xr > this.LW + 10) continue;
+        instances.push({
+          sprite: (spI + rp * 3) % n,
+          x0: xr * s,
+          y: Math.round(y * skyScale),
+          speed: sp * s,
+          // Entry speed from the edge when the cloud forms
+          enterSpeed: (26.0 + 2.5 * (idx % 4)) * s,
+        });
+        idx++;
+      }
+    }
+    this.cloudInstances = instances;
   }
 
   _initTerrain() {
     const W = this.W, H = this.H, HOR = this.HOR, S = this.S, WB = this.WB;
+    const X0 = this.X0, LW = this.LW;
     const px = (v) => Math.round(v * S);
-    // Control points (in 210 logical units, same as desktop)
+    // Control points (in 210 logical units, same as desktop); the classic
+    // 0..210 formation is centered and the world continues on both sides.
     const farCtrl = [
+      [-420, 14], [-300, 17], [-200, 12], [-120, 15], [-60, 12],
       [0, 14], [8, 17], [16, 20], [24, 16], [34, 14], [48, 11],
       [88, 14], [104, 18], [118, 15], [190, 13], [202, 16], [210, 15],
+      [270, 12], [340, 16], [430, 13], [540, 17], [660, 14],
     ];
     const morrosCtrl = [
+      [-60, 0], [-34, 0], [-22, 3], [-14, 6], [-8, 8],
       [0, 8], [5, 10], [9, 13], [11, 20], [13, 23], [15, 22], [17, 16],
       [19, 19], [21, 17], [24, 18], [29, 21], [35, 24], [40, 27],
       [43, 31], [46, 39], [49, 44], [52, 46], [55, 46.5], [57, 42], [59, 37],
@@ -308,6 +365,7 @@ export class SceneRenderer {
       [143, 46], [148, 47], [153, 46.5], [158, 44.5], [162, 42.5],
       [166, 37], [169, 34], [171, 36.5], [176, 33], [181, 29], [186, 24],
       [189, 20], [192, 24.5], [195, 25], [198, 21], [202, 16], [206, 14], [210, 12],
+      [218, 10], [228, 7], [240, 4], [252, 0], [300, 0],
     ];
     const interp = (x, ctrl) => {
       if (x <= ctrl[0][0]) return ctrl[0][1];
@@ -319,8 +377,9 @@ export class SceneRenderer {
       }
       return ctrl[ctrl.length - 1][1];
     };
+    // xs[x] = classic scene coordinate (0..210 is the desktop formation)
     const xs = new Float32Array(W);
-    for (let x = 0; x < W; x++) xs[x] = (x + 0.5) / S;
+    for (let x = 0; x < W; x++) xs[x] = (x + 0.5) / S - X0;
 
     // Far layer
     const farTop = new Int32Array(W);
@@ -350,21 +409,26 @@ export class SceneRenderer {
       midTop[x] = clamp(Math.round(HOR - clamp(h, 0, 61 * S)), Math.round(30 * S), HOR);
     }
 
-    // Hills
+    // Hills (outside the classic 0..210 span they become gentle rolling hills)
     const hb = new Float32Array(W), hf = new Float32Array(W);
     for (let x = 0; x < W; x++) {
       const xr = xs[x];
-      hb[x] = (9.0
+      const side = smoothstep(clamp((-xr - 4) / 26, 0, 1)) + smoothstep(clamp((xr - 214) / 26, 0, 1));
+      const rollB = side * (1.6 + 2.2 * Math.sin(xr * 0.11 + 0.7) + 1.4 * Math.sin(xr * 0.27 + 2.0));
+      const rollF = side * (0.8 + 1.4 * Math.sin(xr * 0.13 + 1.9) + 0.9 * Math.sin(xr * 0.31 + 0.3));
+      hb[x] = Math.max(3.0, 9.0
         + 8.5 * Math.exp(-(((xr - 34) / 22) ** 2))
         + 10.5 * Math.exp(-(((xr - 82) / 16) ** 2))
         + 15.5 * Math.exp(-(((xr - 134) / 24) ** 2))
-        + 9.5 * Math.exp(-(((xr - 186) / 20) ** 2))) * S;
-      hf[x] = (6.2
+        + 9.5 * Math.exp(-(((xr - 186) / 20) ** 2))
+        + rollB) * S;
+      hf[x] = Math.max(2.2, 6.2
         + 6.0 * Math.exp(-(((xr - 18) / 18) ** 2))
         + 7.2 * Math.exp(-(((xr - 64) / 17) ** 2))
         + 9.5 * Math.exp(-(((xr - 118) / 20) ** 2))
         + 8.5 * Math.exp(-(((xr - 164) / 21) ** 2))
-        + 6.5 * Math.exp(-(((xr - 202) / 16) ** 2))) * S;
+        + 6.5 * Math.exp(-(((xr - 202) / 16) ** 2))
+        + rollF) * S;
     }
     const hbC = hb.map((v) => clamp(v, 3 * S, 26 * S));
     const hfC = hf.map((v) => clamp(v, 2 * S, 17 * S));
@@ -527,35 +591,37 @@ export class SceneRenderer {
       snowDepth[x] = ((HOR - midTop[x]) / S) > 22 ? d : 0;
     }
 
-    // ---- Left far grove (continuous profile)
-    const farW = Math.min(W, px(44));
+    // ---- Left far grove (continuous profile, classic x 0..44)
     const farTreelineH = new Float32Array(W);
-    for (let x = 0; x < farW; x++) {
+    for (let x = 0; x < W; x++) {
       const xr = xs[x];
+      if (xr < 0 || xr >= 44) continue;
       const tl = (3.4 + 2.4 * Math.sin(xr * 0.28 + 0.5) + 1.6 * Math.sin(xr * 0.62 + 1.9) + 0.8 * Math.cos(xr * 1.15))
         * clamp(1.0 - Math.max(0, xr - 32.0) / 12.0, 0.25, 1.0) * S;
       farTreelineH[x] = clamp(Math.round(tl), 1, Math.max(2, px(9)));
     }
-    const farPalms = [[px(11), px(10)], [px(26), px(9)]];
+    const farPalms = [[Math.round(this.tx(11)), px(10)], [Math.round(this.tx(26)), px(9)]];
 
-    // ---- Foreground: left promontory and silhouette bank (like desktop)
+    // ---- Foreground: promontory and silhouette bank at the canvas corners
+    // (u = world logical x from the left edge; portrait u == classic xr).
     const promTop = new Int32Array(W), fgTop = new Int32Array(W), waterLimitY = new Int32Array(W);
     for (let x = 0; x < W; x++) {
-      const xr = xs[x];
-      const promR = clamp(153.5 - 16.5 * Math.exp(-(((xr - 12.0) / 28.0) ** 2)) + 0.8 * Math.sin(xr * 0.35 + 0.4), 134, 153);
+      const u = (x + 0.5) / S;
+      const promR = clamp(153.5 - 16.5 * Math.exp(-(((u - 12.0) / 28.0) ** 2)) + 0.8 * Math.sin(u * 0.35 + 0.4), 134, 153);
       promTop[x] = Math.round(WB - (153 - promR) * S);
       const fgR = clamp(150.4
-        - 10.5 * Math.exp(-(((xr - 8.0) / 24.0) ** 2))
-        - 11.0 * Math.exp(-(((xr - 201.0) / 25.0) ** 2))
-        + 0.7 * Math.sin(xr * 0.45 + 0.6), 136, 152);
+        - 10.5 * Math.exp(-(((u - 8.0) / 24.0) ** 2))
+        - 11.0 * Math.exp(-(((LW - 9.0 - u) / 25.0) ** 2))
+        + 0.7 * Math.sin(u * 0.45 + 0.6), 136, 152);
       fgTop[x] = Math.round(WB - (153 - fgR) * S);
-      waterLimitY[x] = Math.min(fgTop[x], x < px(52) ? promTop[x] : WB);
+      waterLimitY[x] = Math.min(fgTop[x], u < 52 ? promTop[x] : WB);
     }
 
     // ---- Horizontal glints and rain ripples on the lake
     const rng2 = makeRng(104);
     this.ripples = [];
-    for (let i = 0; i < 95; i++) {
+    const nRipples = Math.max(95, Math.round((95 * W) / VIEW_W));
+    for (let i = 0; i < nRipples; i++) {
       const ry = Math.round(HOR + 3 * S + rng2() * ((WB - 5 * S) - (HOR + 3 * S)));
       const rx = Math.round(6 * S + rng2() * ((W - 16 * S) - (6 * S)));
       const depF = (ry - HOR) / Math.max(1, WB - HOR);
@@ -567,7 +633,8 @@ export class SceneRenderer {
       this.ripples.push({ x: rx, y: ry, len, phase, speed, bright });
     }
     this.splashes = [];
-    for (let i = 0; i < 52; i++) {
+    const nSplashes = Math.max(52, Math.round((52 * W) / VIEW_W));
+    for (let i = 0; i < nSplashes; i++) {
       const sy = Math.round(HOR + 5 * S + rng2() * ((WB - 6 * S) - (HOR + 5 * S)));
       const sx = Math.round(14 * S + rng2() * ((W - 14 * S) - (14 * S)));
       const phase = rng2();
@@ -578,13 +645,17 @@ export class SceneRenderer {
     this.terrain = {
       r0, rows, size, tonesL, tonesR, farMask, midMask, hbMask, hfMask,
       dyM, dyF, dyB, capZone, hazeMask, snowDepth, farTop, midTop, hbTop, hfTop,
-      farTreelineH, farW, farPalms, promTop, fgTop, waterLimitY,
+      farTreelineH, farPalms, promTop, fgTop, waterLimitY,
     };
   }
 
   _initTrees() {
     const S = this.S, HOR = this.HOR, WB = this.WB, W = this.W, T = this.terrain;
+    const X0 = this.X0, LW = this.LW;
     const r = makeRng(517);
+    const rExt = makeRng(2718); // extension props (landscape only) keep classic RNG intact
+    const X = (v) => Math.round(this.tx(v));
+    const U = (u) => Math.round(clamp(u * S, 0, W - 1));
 
     // Right-shore trees (saman, ceiba, cuji and 1 araguaney next to the cabin)
     const rightTrees = [
@@ -595,7 +666,7 @@ export class SceneRenderer {
       [206, 3, 20, "cuji", 28],
     ];
     this.midTrees = rightTrees.map(([tx, byOff, th, kind, sd]) => ({
-      x: Math.round(tx * S),
+      x: X(tx),
       base: HOR + Math.round(byOff * S),
       h: Math.max(8, Math.round(th * S)),
       kind, seed: sd,
@@ -604,19 +675,51 @@ export class SceneRenderer {
     }));
     // Two trees behind/left of the cabin
     this.backTrees = [
-      { x: Math.round(128 * S), base: HOR - 1, h: Math.max(6, Math.round(15 * S)), kind: "saman", seed: 31, phase: 128 * 0.7, amp: 0.35 },
-      { x: Math.round(135 * S), base: HOR - 1, h: Math.max(6, Math.round(11 * S)), kind: "cuji", seed: 32, phase: 135 * 0.7, amp: 0.35 },
+      { x: X(128), base: HOR - 1, h: Math.max(6, Math.round(15 * S)), kind: "saman", seed: 31, phase: 128 * 0.7, amp: 0.35 },
+      { x: X(135), base: HOR - 1, h: Math.max(6, Math.round(11 * S)), kind: "cuji", seed: 32, phase: 135 * 0.7, amp: 0.35 },
     ];
     this.midPalms = [
-      { x: Math.round(157 * S), base: HOR + Math.round(2 * S), h: Math.round(21 * S), lean: -3.0 * S, phase: 0.4, amp: 0.7 },
-      { x: Math.round(190 * S), base: HOR + Math.round(2 * S), h: Math.round(25 * S), lean: 4.0 * S, phase: 2.1, amp: 0.8 },
+      { x: X(157), base: HOR + Math.round(2 * S), h: Math.round(21 * S), lean: -3.0 * S, phase: 0.4, amp: 0.7 },
+      { x: X(190), base: HOR + Math.round(2 * S), h: Math.round(25 * S), lean: 4.0 * S, phase: 2.1, amp: 0.8 },
     ];
     this.shoreBushes = [[159, 5], [166, 6], [173, 5], [181, 7], [189, 5], [197, 6], [204, 5]].map(([bx, bw]) => ({
-      x: Math.round(bx * S), base: HOR - 1, bw: Math.max(3, Math.round(bw * S)),
+      x: X(bx), base: HOR - 1, bw: Math.max(3, Math.round(bw * S)),
     }));
+
+    // Landscape: continue the right-shore grove and bushes across the extra width
+    const extRight = 210 + X0; // classic x at the canvas right edge
+    if (X0 > 1 && extRight > 218) {
+      const kinds = ["saman", "ceiba", "cuji", "saman", "araguaney"];
+      let xr = 216 + rExt() * 4;
+      let k = 0;
+      while (xr < extRight - 5) {
+        const kind = kinds[k % kinds.length];
+        const th = 15 + rExt() * 13;
+        this.midTrees.push({
+          x: X(xr),
+          base: HOR + Math.round((2 + (k % 2)) * S),
+          h: Math.max(8, Math.round(th * S)),
+          kind, seed: 40 + k,
+          phase: rExt() * Math.PI * 2,
+          amp: 0.45 + rExt() * 0.33,
+        });
+        xr += 14 + rExt() * 7;
+        k++;
+      }
+      let bxr = 213;
+      let bi = 0;
+      while (bxr < extRight - 2) {
+        const bw = [5, 6, 5, 7, 5, 6, 5][bi % 7];
+        this.shoreBushes.push({ x: X(bxr), base: HOR - 1, bw: Math.max(3, Math.round(bw * S)) });
+        bxr += 7.5;
+        bi++;
+      }
+    }
+
+    // Silhouette palms at the real canvas edges (portrait: classic x 4 and 205)
     this.forePalms = [
-      { x: Math.round(4 * S), base: T.fgTop[Math.round(4 * S)] + 2, h: Math.round(22 * S), lean: 5.0 * S, phase: 0.8, amp: 0.85 },
-      { x: Math.round(205 * S), base: T.fgTop[Math.min(W - 1, Math.round(205 * S))] + 2, h: Math.round(23 * S), lean: -5.0 * S, phase: 2.4, amp: 0.85 },
+      { x: U(4), base: T.fgTop[U(4)] + 2, h: Math.round(22 * S), lean: 5.0 * S, phase: 0.8, amp: 0.85 },
+      { x: U(LW - 5), base: T.fgTop[U(LW - 5)] + 2, h: Math.round(23 * S), lean: -5.0 * S, phase: 2.4, amp: 0.85 },
     ];
 
     // Cattails and thin spaced blades along the shore
@@ -626,7 +729,7 @@ export class SceneRenderer {
       [177, 17, -0.8], [183, 24, 0.6], [189, 20, -0.5], [196, 28, 0.8], [201, 21, -0.4],
     ];
     this.cattails = cattailSpecs.map(([cxR, chR, lean0]) => {
-      const cx = clamp(Math.round(cxR * S), 1, W - 2);
+      const cx = clamp(X(cxR), 1, W - 2);
       return {
         x: cx,
         base: T.waterLimitY[cx] + 2,
@@ -635,13 +738,35 @@ export class SceneRenderer {
         phase: r() * Math.PI * 2,
       };
     });
-    const nReeds = Math.max(75, Math.round(78 * S));
+    if (X0 > 1) {
+      // Extra cattails along the extension shorelines (screen edges)
+      const addRange = (uStart, uEnd, count) => {
+        for (let i = 0; i < count; i++) {
+          const u = uStart + ((i + 0.5) / count) * (uEnd - uStart) + (rExt() - 0.5) * 6;
+          const cx = U(u);
+          const chR = 14 + rExt() * 18;
+          this.cattails.push({
+            x: cx,
+            base: T.waterLimitY[cx] + 2,
+            h: Math.max(6, Math.round(chR * S)),
+            lean0: (rExt() * 2 - 1) * 1.0 * S,
+            phase: rExt() * Math.PI * 2,
+          });
+        }
+      };
+      if (X0 > 20) {
+        addRange(10, X0 - 4, Math.max(2, Math.round(X0 / 16)));
+        addRange(X0 + 213, LW - 8, Math.max(2, Math.round(X0 / 16)));
+      }
+    }
+
+    const nReeds = Math.max(75, Math.round(78 * S * (LW / REF_W)));
     this.reeds = [];
     for (let i = 0; i < nReeds; i++) {
       let bx = Math.round((i + 0.5) * (W - 4) / nReeds) + 2 + Math.floor(r() * 3) - 1;
       bx = clamp(bx, 1, W - 2);
-      const xrB = bx / S;
-      const edgeBoost = 1.0 + 1.15 * (Math.exp(-(((xrB - 22.0) / 22.0) ** 2)) + Math.exp(-(((xrB - 190.0) / 22.0) ** 2)));
+      const uB = bx / S;
+      const edgeBoost = 1.0 + 1.15 * (Math.exp(-(((uB - 22.0) / 22.0) ** 2)) + Math.exp(-(((uB - (LW - 20.0)) / 22.0) ** 2)));
       this.reeds.push({
         x: bx,
         base: T.waterLimitY[bx] + 2,
@@ -665,7 +790,7 @@ export class SceneRenderer {
     }
 
     // Night fireflies grouped among the reeds on both shores
-    const reedZones = [[8 * S, 46 * S], [168 * S, 203 * S], [54 * S, 156 * S]];
+    const reedZones = [[this.tx(8), this.tx(46)], [this.tx(168), this.tx(203)], [this.tx(54), this.tx(156)]];
     this.fireflies = [];
     for (let idx = 0; idx < 16; idx++) {
       const [zx0, zx1] = idx < 7 ? reedZones[0] : idx < 14 ? reedZones[1] : reedZones[2];
@@ -678,6 +803,24 @@ export class SceneRenderer {
         phase: r() * Math.PI * 2,
         speed: 0.9 + r() * 0.95,
       });
+    }
+    if (X0 > 20) {
+      // Extra fireflies among the extension reeds (landscape only)
+      const extraZones = [[10 * S, this.tx(0) - 6 * S], [this.tx(212), (LW - 8) * S]];
+      for (const [zx0, zx1] of extraZones) {
+        const n = Math.max(3, Math.round((zx1 - zx0) / (18 * S)));
+        for (let i = 0; i < n; i++) {
+          const fx = zx0 + rExt() * Math.max(1, zx1 - zx0);
+          const bankY = T.waterLimitY[clamp(Math.round(fx), 0, W - 1)];
+          const fy = bankY - (2.0 + rExt() * 18.0) * S;
+          this.fireflies.push({
+            x: fx,
+            y: clamp(fy, HOR + 4, WB - 3),
+            phase: rExt() * Math.PI * 2,
+            speed: 0.9 + rExt() * 0.95,
+          });
+        }
+      }
     }
   }
 
@@ -1463,14 +1606,16 @@ export class SceneRenderer {
     const { pal, cond, sun, nightW, t } = this.cur;
     const S = this.S, W = this.W, HOR = this.HOR, T = this.terrain;
     const px = this.px;
+    const X = (v) => Math.round(this.tx(v));
     const sunRight = !!(sun && sun.p > 0.52);
 
     // 1. Left far grove in 3 solid tones + 2 distant palms
     const farDark = lin2(pal.tree_dark, 0.52, pal.mtn_shadow, 0.48);
     const farMid = lin2(pal.tree_mid, 0.62, pal.mtn_mid, 0.38);
     const farHi = lin2(pal.tree_light, 0.48, pal.mtn_mid, 0.52);
-    for (let x = 0; x < T.farW; x++) {
-      const th = Math.round(T.farTreelineH[x]);
+    for (let x = 0; x < W; x++) {
+      const th = T.farTreelineH[x];
+      if (!th) continue;
       for (let dy = 0; dy < th; dy++) {
         const yy = HOR - 1 - dy;
         if (yy < 0 || yy >= HOR) continue;
@@ -1498,8 +1643,8 @@ export class SceneRenderer {
     }
 
     // 2. Thin shorelines at the horizon
-    this._rect(0, HOR - 1, px(43) - 1, HOR - 1, pal.tree_dark);
-    this._rect(px(128), HOR - 1, W - 1, HOR, pal.tree_dark);
+    this._rect(X(0), HOR - 1, X(43) - 1, HOR - 1, pal.tree_dark);
+    this._rect(X(128), HOR - 1, W - 1, HOR, pal.tree_dark);
 
     // 3. Trees behind the cabin
     for (const tr of this.backTrees) this._stampTree(tr, sunRight, t);
@@ -1533,20 +1678,20 @@ export class SceneRenderer {
     const roofDk = mul(roofC, 0.68);
     const trimC = pal.house_trim;
 
-    const gx0 = px(132), gx1 = px(142);
+    const gx0 = X(132), gx1 = X(142);
     const gcx = (gx0 + gx1) >> 1;
-    const sx0 = gx1 + 1, sx1 = px(157);
+    const sx0 = gx1 + 1, sx1 = X(157);
     const wallH = Math.max(6, px(8));
     const gableH = Math.max(5, px(6.2));
     const wallTop = yb - wallH;
     const peakY = wallTop - gableH;
 
     // Chimney with cap
-    const chx0 = px(150), chx1 = px(152.2);
+    const chx0 = X(150), chx1 = X(152.2);
     const chy0 = peakY - Math.max(2, px(3.5));
     this._rect(chx0, chy0, chx1, wallTop, trimC);
     this._rect(chx0, chy0, chx1 - 1, chy0, roofHi);
-    this.cabinSmoke = { x: px(151), y: chy0 };
+    this.cabinSmoke = { x: X(151), y: chy0 };
 
     // Left gable facade (clean blocks + thin plank lines)
     this._rect(gx0, wallTop, gx1, yb, gableCol);
@@ -1639,7 +1784,7 @@ export class SceneRenderer {
     }
 
     // Wooden dock (x_ref = 112..131) on the shoreline
-    this._rect(px(112), yb, gx0 - 1, yb, pal.dock_top);
+    this._rect(X(112), yb, gx0 - 1, yb, pal.dock_top);
   }
 
   // ------------------------------------------------------------------- water
@@ -1683,11 +1828,13 @@ export class SceneRenderer {
       }
     }
 
-    // 3. Bright 1 px horizontal horizon line (open shore only)
+    // 3. Bright 1 px horizontal horizon line (open shore only; also open
+    // water in the left landscape extension)
     const horLineCol = lin2(pal.sky_hor, 0.62, pal.water_light, 0.38);
-    const xOpen0 = this.px(43), xOpen1 = this.px(112), gap0 = this.px(62), gap1 = this.px(66);
+    const X0 = this.X0;
     for (let x = 0; x < W; x++) {
-      const open = x >= xOpen0 && x < xOpen1 && !(x >= gap0 && x < gap1);
+      const xr = (x + 0.5) / S - X0; // classic scene coordinate
+      const open = xr < 0 || (xr >= 43 && xr < 112 && !(xr >= 62 && xr < 66));
       const o = (HOR * W + x) * 3;
       if (open) {
         this.buf[o] = horLineCol[0]; this.buf[o + 1] = horLineCol[1]; this.buf[o + 2] = horLineCol[2];
@@ -1762,16 +1909,17 @@ export class SceneRenderer {
   _drawLakeProps() {
     const { pal } = this.cur;
     const HOR = this.HOR, S = this.S, W = this.W;
+    const X = (v) => Math.round(this.tx(v));
     // 1. Dark dock beam and vertical pilings with broken reflection
-    this._rect(this.px(112), HOR, this.px(131), HOR, pal.dock_dark);
+    this._rect(X(112), HOR, X(131), HOR, pal.dock_dark);
     const pilingH = Math.max(2, this.px(2.5));
     for (const pRef of [113, 117, 121, 125, 129]) {
-      const pX = this.px(pRef);
+      const pX = X(pRef);
       this._rect(pX, HOR, pX, HOR + pilingH, pal.dock_dark);
       if (HOR + pilingH + 2 < this.WB) this._p(pX, HOR + pilingH + 2, pal.dock_dark);
     }
-    // Dark shore lip under the right grove
-    this._rect(this.px(158), HOR, W - 1, HOR + Math.max(1, this.px(1)), pal.tree_dark);
+    // Dark shore lip under the right grove (continues across the right extension)
+    this._rect(X(158), HOR, W - 1, HOR + Math.max(1, this.px(1)), pal.tree_dark);
     // 2. Single boat actor (tied, crossing or fishing mid-lake)
     this._drawBoatActor();
   }
@@ -1812,8 +1960,8 @@ export class SceneRenderer {
     const rng = win.rng;
     const cyc = win.cycle;
     const modeRoll = rng();
-    const targetX = (92.0 + rng() * 20.0) * S;   // 92..112 logical
-    const targetY = HOR + (22.0 + rng() * 3.0) * S; // 118..121 logical
+    const targetX = (this.X0 + 92.0 + rng() * 20.0) * S;   // 92..112 classic logical
+    const targetY = HOR + (22.0 + rng() * 3.0) * S;         // 118..121 classic logical
     const bobPhase = rng() * Math.PI * 2;
     const fishing = modeRoll < 0.68;
     if (!fishing) {
@@ -1826,7 +1974,7 @@ export class SceneRenderer {
         rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55, wakeDir: direction,
       };
     }
-    const homeX = 104.5 * S, homeY = HOR + 3.0 * S;
+    const homeX = (this.X0 + 104.5) * S, homeY = HOR + 3.0 * S;
     const f0 = 0.09, f1 = 0.91;
     const facing = targetX >= homeX ? 1 : -1;
     if (win.p < f0) {
@@ -1969,13 +2117,13 @@ export class SceneRenderer {
     const hour = pseudoParts(now).hour;
     const lantern = (!sun || sun.elev < 0.16 || hour >= 19 || hour <= 6) ? 1 : 0;
     if (!plan) {
-      const bx = (104.5 + Math.sin(t * 0.45) * 0.8) * S;
+      const bx = (this.X0 + 104.5 + Math.sin(t * 0.45) * 0.8) * S;
       const by = HOR + (3.0 + Math.sin(t * 1.15 + 0.6) * 0.35) * S;
       this._drawRowboat(bx, by, 1, false, false, 0, 0, 0);
       const bxi = Math.round(bx), byi = Math.round(by);
       const hwTop = Math.max(5, Math.round(5.6 * S));
       const rope = lin2(pal.dock_dark, 0.75, pal.band, 0.25);
-      this._line(bxi + hwTop + 1, byi - 1, this.px(113), HOR, rope);
+      this._line(bxi + hwTop + 1, byi - 1, Math.round(this.tx(113)), HOR, rope);
       return;
     }
     const { x: bx, y: by, facing } = plan;
@@ -2016,7 +2164,7 @@ export class SceneRenderer {
     // 1. Left coastal promontory in 2 clean tones + stone/moss flecks
     const promLit = lin2(bandC, 0.55, pal.mtn_shadow, 0.45);
     const promMid = lin2(bandC, 0.76, pal.mtn_shadow, 0.24);
-    const promXMax = this.px(52);
+    const promXMax = Math.min(W, Math.round(52 * S));
     for (let x = 0; x < promXMax; x++) {
       const pt = T.promTop[x];
       const ft = T.fgTop[x];
@@ -2025,7 +2173,7 @@ export class SceneRenderer {
       }
     }
     for (const [rxR, dyR] of [[8, 2.2], [15, 3.5], [22, 2.0], [29, 3.0], [12, 5.5], [20, 6.0]]) {
-      const pxM = this.px(rxR);
+      const pxM = Math.round(rxR * S);
       if (pxM >= W) continue;
       const pyM = T.promTop[pxM] + Math.round(dyR * S);
       if (pyM < T.fgTop[pxM]) this._rect(pxM, pyM, pxM + Math.max(1, Math.round(1.2 * S)), pyM, bandC);
