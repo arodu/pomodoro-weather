@@ -63,6 +63,8 @@ export function mergeDeep(base, extra) {
 }
 
 const clampNum = (v, lo, hi, fallback) => {
+  // Un campo vacío/null no es un 0 válido: usa el valor por defecto.
+  if (v === null || v === undefined || (typeof v === "string" && v.trim() === "")) return fallback;
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(lo, Math.min(hi, n));

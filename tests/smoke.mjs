@@ -46,6 +46,22 @@ test("defaults y sanitizado", () => {
   assert.equal(s.location, null);
   assert.equal(s.followLocation, false);
 });
+test("campos numéricos vacíos usan el valor por defecto (no el mínimo)", () => {
+  const s = sanitizeConfig({
+    times: { work: "", break: null, longBreak: "   " },
+    travelThresholdKm: "",
+    longBreakInterval: "",
+    weather: { refreshMinutes: "" },
+    sounds: { volume: "" },
+  });
+  assert.equal(s.times.work, 25);
+  assert.equal(s.times.break, 5);
+  assert.equal(s.times.longBreak, 15);
+  assert.equal(s.travelThresholdKm, 25);
+  assert.equal(s.longBreakInterval, 4);
+  assert.equal(s.weather.refreshMinutes, 10);
+  assert.equal(s.sounds.volume, 0.7);
+});
 test("localStorage load/save", () => {
   const mem = new Map();
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
@@ -161,6 +177,22 @@ test("ciclo trabajo → descanso → trabajo y descanso largo", () => {
   assert.equal(ev.kind, "work_finished");
   assert.equal(p.mode, "longBreak");
   assert.equal(p.duration, 15 * 60);
+});
+test("un tick tardío conserva el calendario de la fase siguiente", () => {
+  const p = new PomodoroTimer({ times: { work: 25, break: 5, longBreak: 15 }, longBreakInterval: 2, autoStartBreak: true, autoStartWork: true });
+  const t0 = 3_000_000_000;
+  p.start(t0);
+  // El tick llega 3 min tarde (pestaña en segundo plano): el descanso ya empezó hace 3 min.
+  const ev = p.tick(t0 + 28 * 60 * 1000);
+  assert.equal(ev.kind, "work_finished");
+  assert.equal(p.mode, "break");
+  assert.ok(Math.abs(p.remainingAt(t0 + 28 * 60 * 1000) - 120) < 1e-6);
+  assert.ok(Math.abs(p.deadline - (t0 / 1000 + 30 * 60)) < 1e-6);
+  // A los 30 min exactos termina el descanso y empieza el trabajo con deadline encadenado.
+  const ev2 = p.tick(t0 + 30 * 60 * 1000);
+  assert.equal(ev2.kind, "break_finished");
+  assert.equal(p.mode, "work");
+  assert.ok(Math.abs(p.deadline - (t0 / 1000 + 55 * 60)) < 1e-6);
 });
 test("pausa/reanudar conserva duración y progreso", () => {
   const p = new PomodoroTimer({ times: { work: 10, break: 5, longBreak: 15 } });

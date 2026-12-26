@@ -110,7 +110,9 @@ export class PomodoroTimer {
       this.remaining = this.duration;
       if (this.config.autoStartBreak) {
         this.running = true;
-        this.deadline = nowS + this.remaining;
+        // Conserva el calendario: el descanso cuenta desde que terminó el trabajo,
+        // no desde que nos enteramos (pestaña en segundo plano / tick tardío).
+        this.deadline = this.deadline + this.remaining;
       } else {
         this.running = false;
         this.paused = true;
@@ -123,7 +125,7 @@ export class PomodoroTimer {
         this.duration = this._duration("work");
         this.remaining = this.duration;
         this.running = true;
-        this.deadline = nowS + this.remaining;
+        this.deadline = this.deadline + this.remaining;
       } else {
         // Vuelve a trabajo en espera (idle)
         this.mode = "work";

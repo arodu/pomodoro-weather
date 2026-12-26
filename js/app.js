@@ -2,7 +2,7 @@
 
 import {
   loadConfig, saveConfig, sanitizeConfig, clearStoredConfig, defaultConfig,
-  DEFAULT_LOCATION, WEATHER_CACHE_KEY, CONFIG_KEY,
+  DEFAULT_LOCATION, WEATHER_CACHE_KEY,
 } from "./config.js";
 import {
   fetchForecast, geocodeCity, reverseGeocode, loadWeatherCache, saveWeatherCache,
@@ -48,6 +48,8 @@ let previewPseudo = null;
 let scrubbing = false;
 let pendingLocation; // undefined = sin cambio; objeto = elegido en el diálogo
 let fetchInFlight = null;
+let fetchInFlightKey = "";
+let fetchSeq = 0;
 let lastFetchAt = 0;
 let lastTravelCheck = 0;
 let toastTimer = null;
@@ -150,20 +152,23 @@ function handleAlert(kind) {
 
 // ------------------------------------------------------------------ clima
 async function refreshWeather(force = false) {
-  if (fetchInFlight) return fetchInFlight;
   const loc = effectiveLocation();
-  fetchInFlight = (async () => {
+  const key = locCoordsKey(loc);
+  // Reutiliza la petición en curso solo si es para la misma ubicación y no se fuerza.
+  if (fetchInFlight && !force && fetchInFlightKey === key) return fetchInFlight;
+  const seq = ++fetchSeq;
+  fetchInFlightKey = key;
+  const run = (async () => {
     try {
       const st = await fetchForecast(loc);
+      if (seq !== fetchSeq) return; // respuesta obsoleta: cambió la ubicación o hay otra petición
       weatherState = st;
       saveWeatherCache(st, loc);
       lastFetchAt = Date.now();
       els.offlineBadge.hidden = true;
-      if (!els.onboarding.hidden && !config.location) {
-        // aún sin ubicación elegida: solo mostramos clima por defecto detrás del cartel
-      }
       updateLabelsNow();
     } catch {
+      if (seq !== fetchSeq) return;
       lastFetchAt = Date.now();
       const cached = loadWeatherCache(loc);
       if (cached) {
@@ -174,11 +179,16 @@ async function refreshWeather(force = false) {
         els.offlineBadge.textContent = "Sin conexión";
       }
       els.offlineBadge.hidden = false;
+      updateLabelsNow();
     } finally {
-      fetchInFlight = null;
+      if (fetchInFlight === run) {
+        fetchInFlight = null;
+        fetchInFlightKey = "";
+      }
     }
   })();
-  return fetchInFlight;
+  fetchInFlight = run;
+  return run;
 }
 
 function scheduleRefreshCheck() {
@@ -215,27 +225,32 @@ async function getGpsLocation() {
   return reverseGeocode(coords.latitude, coords.longitude);
 }
 
-// Comprueba si el usuario viajó y actualiza la ubicación sola (si hay permiso).
+async function geolocationPermission() {
+  try {
+    if (navigator.permissions && navigator.permissions.query) {
+      return (await navigator.permissions.query({ name: "geolocation" })).state;
+    }
+  } catch { /* sin Permissions API */ }
+  return "prompt";
+}
+
+// Comprueba si el usuario viajó y actualiza la ubicación sola.
+// Solo automático si el permiso de geolocalización YA está concedido: nunca
+// pide permiso aquí (para elegir GPS está el onboarding y el diálogo).
+// `force` solo salta el límite de 15 min entre comprobaciones.
 async function maybeTravelCheck(force = false) {
   if (!config.followLocation || !config.location) return;
   const now = Date.now();
   if (!force && now - lastTravelCheck < TRAVEL_CHECK_GAP_MS) return;
-  let perm = "prompt";
-  try {
-    if (navigator.permissions && navigator.permissions.query) {
-      perm = (await navigator.permissions.query({ name: "geolocation" })).state;
-    }
-  } catch { /* sin Permissions API */ }
-  if (perm !== "granted" && !force) return;
+  if ((await geolocationPermission()) !== "granted") return;
   lastTravelCheck = now;
   try {
     const coords = await getGpsPosition({ timeout: 7000, maximumAge: 600000 });
     if (!shouldRelocate(config.location, coords, config.travelThresholdKm)) return;
     const loc = await reverseGeocode(coords.latitude, coords.longitude);
-    const prevName = config.location.name;
     if (locCoordsKey(loc) === locCoordsKey(config.location)) return;
     config = saveConfig({ ...config, location: loc });
-    toast(`Ubicación actualizada: ${loc.name}${prevName && prevName !== loc.name ? "" : ""}`, 3200);
+    toast(`Ubicación actualizada: ${loc.name}`, 3200);
     weatherState = loadWeatherCache(loc) || fallbackState(loc);
     updateLabelsNow();
     refreshWeather(true);
@@ -246,7 +261,7 @@ async function applyLocationChoice(loc, { showToast = true } = {}) {
   config = saveConfig({ ...config, location: loc });
   els.onboarding.hidden = true;
   weatherState = loadWeatherCache(loc) || fallbackState(loc);
-  barsSignature = "";
+  barSignature = "";
   updateLabelsNow();
   if (showToast) toast(`Ubicación: ${loc.name}`);
   await refreshWeather(true);
@@ -426,10 +441,11 @@ function bindSettings() {
     previewPseudo = null;
     scrubbing = false;
     weatherState = fallbackState(DEFAULT_LOCATION);
-    barsSignature = "";
+    barSignature = "";
     closeSettings();
     els.onboarding.hidden = false;
     updateLabelsNow();
+    refreshWeather(true);
     toast("Configuración restablecida");
   });
 
@@ -468,7 +484,7 @@ function bindSettings() {
       previewPseudo = null;
       scrubbing = false;
       weatherState = config.location ? (loadWeatherCache(config.location) || fallbackState(config.location)) : fallbackState(DEFAULT_LOCATION);
-      barsSignature = "";
+      barSignature = "";
       updateLabelsNow();
       if (config.location) {
         els.onboarding.hidden = true;
@@ -610,8 +626,16 @@ function bindHUD() {
     }
   });
 
+  let keyboardScrub = false;
+  let scrubTimer = null;
+  const clearScrubTimer = () => {
+    clearTimeout(scrubTimer);
+    scrubTimer = null;
+  };
   const beginScrub = () => {
     if (timer.active) return;
+    keyboardScrub = false;
+    clearScrubTimer();
     scrubbing = true;
   };
   const updatePreview = () => {
@@ -623,18 +647,38 @@ function bindHUD() {
     previewPseudo = base + Number(els.timeline.value) * 60000;
   };
   const endScrub = () => {
-    if (!scrubbing) return;
+    keyboardScrub = false;
+    clearScrubTimer();
+    if (!scrubbing && previewPseudo === null) return;
     scrubbing = false;
     previewPseudo = null;
   };
+  const scheduleEndScrub = () => {
+    clearScrubTimer();
+    scrubTimer = setTimeout(() => {
+      scrubTimer = null;
+      keyboardScrub = false;
+      endScrub();
+    }, 2600);
+  };
   els.timeline.addEventListener("pointerdown", beginScrub);
   els.timeline.addEventListener("input", updatePreview);
-  els.timeline.addEventListener("change", () => { updatePreview(); endScrub(); });
+  els.timeline.addEventListener("change", () => {
+    updatePreview();
+    // Con puntero, soltar termina la vista previa; con teclado se mantiene unos segundos.
+    if (keyboardScrub) scheduleEndScrub();
+    else endScrub();
+  });
   els.timeline.addEventListener("pointerup", endScrub);
   els.timeline.addEventListener("pointercancel", endScrub);
   els.timeline.addEventListener("blur", endScrub);
-  // Teclado: flechas disparan input y change
-  els.timeline.addEventListener("keydown", () => { if (!timer.active) scrubbing = true; });
+  // Teclado: input y change se disparan por cada pulsación; la vista previa se
+  // mantiene hasta 2.6 s sin teclas (o con Escape / al perder el foco).
+  els.timeline.addEventListener("keydown", (e) => {
+    if (timer.active) return;
+    if (e.key === "Escape") { endScrub(); return; }
+    keyboardScrub = true;
+  });
 }
 
 function onVisibility() {
@@ -651,14 +695,20 @@ function bindGlobal() {
 }
 
 // ------------------------------------------------------------- frame loop
+// tick del pomodoro idempotente: se llama desde el loop rAF y también desde un
+// intervalo para que las alarmas suenen aunque la pestaña esté en segundo plano.
+function tickPomodoro(nowMs) {
+  const alert = timer.tick(nowMs);
+  if (alert) handleAlert(alert.kind);
+}
+
 function frame(ts) {
   requestAnimationFrame(frame);
   if (document.hidden) return;
   if (ts - lastFrameTs < 95) return; // ~10 fps
   lastFrameTs = ts;
   const nowMs = Date.now();
-  const alert = timer.tick(nowMs);
-  if (alert) handleAlert(alert.kind);
+  tickPomodoro(nowMs);
   if (!weatherState) return;
   let ctx;
   try {
@@ -697,6 +747,7 @@ function init() {
   refreshWeather(true);
   if (config.location && config.followLocation) maybeTravelCheck(true);
   scheduleRefreshCheck();
+  setInterval(() => tickPomodoro(Date.now()), 1000);
   registerSW();
 
   if (!rafStarted) {
