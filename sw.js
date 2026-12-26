@@ -4,7 +4,7 @@
 //   la app cachea el último clima en localStorage.
 // IMPORTANTE: al cambiar archivos del shell, sube VERSION para invalidar caché.
 
-const VERSION = "clima-pomodoro-pwa-v2";
+const VERSION = "clima-pomodoro-pwa-v3";
 const SCOPE_URL = new URL("./", self.location.href).href;
 
 const SHELL = [

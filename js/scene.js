@@ -1,21 +1,25 @@
-// Motor de escena hi-bit VERTICAL (240x420 lógicos) para la PWA.
-// Porta la filosofía del escritorio (scene.py + landscapes/morros.py):
-//  - cielo por bandas planas con costuras de ordered Bayer
-//  - sol/luna de disco limpio, estrellas, nubes cel-shaded con ciclo de vida
-//  - Los Morros completos en bloques planos (mapa de tonos precalculado)
-//  - lago con reflexión geométrica, línea de horizonte y columna de sol/luna
-//  - cabaña, muelle, bote, árboles venezolanos (araguaney florido feb-may), juncos
-//  - lluvia/nieve/niebla/relámpagos, arcoíris con lluvia probable, fuegos artificiales
+// Motor de escena hi-bit VERTICAL (240x520 lógicos) para la PWA.
+// Porta la escena de escritorio (scene.py + landscapes/morros.py):
+//  - cielo por bandas planas con costuras ordered Bayer, sol/luna con fases, estrellas
+//  - nubes cel-shaded de base recta con ciclo de vida (entran desde el borde)
+//  - Los Morros completos cel-shaded, lomas, bruma Bayer y nieve en cumbres
+//  - arboleda izquierda, samán/ceiba/cují/araguaney/palmas, cabaña 3D, muelle y bote
+//  - lago con reflejo geométrico, línea de horizonte, columna de sol/luna, rizos y ondas
+//  - primer plano: promontorio, banco oscuro, palmas en silueta, juncos, eneas, aves
+//  - lluvia/nieve/niebla/relámpagos/granizo, arcoíris, estrellas fugaces, fuegos artificiales
 //  - transiciones suaves de clima y hora (nunca saltos; nubes entran desde el borde)
 // Regla: NUNCA mutar las paletas base.
 
-import { buildPalettes, PALETTE_NAMES, PALETTE_KEYS, UNADJUSTED_KEYS, mix, scale as cscale } from "./palettes.js";
+import { buildPalettes, PALETTE_NAMES, PALETTE_KEYS, UNADJUSTED_KEYS, mix } from "./palettes.js";
 import { pseudoParts } from "./weather.js";
 
 export const VIEW_W = 240;
-export const VIEW_H = 420;
-export const HORIZON = 226;
-export const WATER_BOTTOM = 420;
+export const VIEW_H = 520;      // altura lógica por defecto (~9:19.5); se adapta al alto real
+export const HORIZON_RATIO = 238 / 520; // línea de agua (~46 % de la altura, como el escritorio)
+export const BAND_RATIO = 420 / 520;    // fin del lago / banco del primer plano (~81 %)
+export const HORIZON = Math.round(VIEW_H * HORIZON_RATIO);
+export const BAND_TOP = Math.round(VIEW_H * BAND_RATIO);
+export const WATER_BOTTOM = BAND_TOP; // alias histórico
 export const REF_W = 210;
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -29,6 +33,15 @@ const BAYER4 = [
   [15, 7, 13, 5],
 ].map((row) => row.map((v) => (v + 0.5) / 16));
 const bayerAt = (x, y) => BAYER4[y & 3][x & 3];
+
+// Mezclas lineales de paleta devolviendo siempre un array nuevo.
+const mul = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+const lin2 = (a, ka, b, kb) => [a[0] * ka + b[0] * kb, a[1] * ka + b[1] * kb, a[2] * ka + b[2] * kb];
+const lin3 = (a, ka, b, kb, c, kc) => [
+  a[0] * ka + b[0] * kb + c[0] * kc,
+  a[1] * ka + b[1] * kb + c[1] * kc,
+  a[2] * ka + b[2] * kb + c[2] * kc,
+];
 
 // Hash determinista (para eventos y nubes)
 function hash32(str) {
@@ -45,6 +58,27 @@ function rand01(seed) {
   t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
   return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
 }
+// Generador determinista tipo mulberry32 (para colocación de props y planes del bote)
+function makeRng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+// Ventana periódica determinista (como ambient.cycle_window del escritorio).
+function cycleWindow(label, t, period, duration, chance, dateKey) {
+  const cycle = Math.floor(t / period);
+  const local = t - cycle * period;
+  const rng = makeRng(hash32(`${label}|${dateKey}|${cycle}`));
+  const roll = rng();
+  const start = rng() * Math.max(1e-4, period - duration);
+  if (roll >= chance || !(local >= start && local < start + duration)) return { p: null, rng, cycle };
+  return { p: (local - start) / duration, rng, cycle };
+}
 
 const MOON_REF = Date.UTC(2000, 0, 6, 18, 14);
 export function moonPhaseFraction(utcMs) {
@@ -53,18 +87,18 @@ export function moonPhaseFraction(utcMs) {
   return f < 0 ? f + 1 : f;
 }
 
-const ECLIPSES = { "2026-03-03": 1.0, "2026-08-28": 0.55, "2027-02-20": 0.35, "2027-07-18": 0.45, "2027-08-17": 0.35 };
-
 // Copia las paletas extra (claves _hex ya convertidas por buildPalettes)
 const BASE_PALETTES = buildPalettes();
 
 export class SceneRenderer {
-  constructor(canvas) {
+  constructor(canvas, logicalHeight = VIEW_H) {
     this.canvas = canvas;
     this.W = VIEW_W;
-    this.H = VIEW_H;
-    this.HOR = HORIZON;
-    this.WB = WATER_BOTTOM;
+    // La altura lógica se adapta al alto real del contenedor (p. ej. móviles 16:9
+    // usan ~427 en vez de 520) para que el encuadre no recorte el primer plano.
+    this.H = clamp(Math.round(Number(logicalHeight) || VIEW_H), 420, 600);
+    this.HOR = Math.round(this.H * HORIZON_RATIO);
+    this.WB = Math.round(this.H * BAND_RATIO);
     this.S = this.W / REF_W;
     this.px = (v) => Math.round(v * this.S);
     this.ctx = canvas.getContext("2d");
@@ -87,68 +121,91 @@ export class SceneRenderer {
     this.clouds = [];
     this.cloudState = null;
 
+    // Plantillas de árboles (caché)
+    this.treeTemplates = new Map();
+    this.cabinSmoke = null;
+
     // Partículas / eventos deterministas
     this._initStars();
     this._initClouds();
     this._initTerrain();
-    this._initWater();
     this._initTrees();
     this._initParticles();
   }
 
   // ================================================================ INIT
   _initStars() {
-    const rng = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-    const r = rng(1919);
+    const r = makeRng(1919);
     this.stars = [];
-    for (let i = 0; i < 85; i++) {
+    for (let i = 0; i < 110; i++) {
       this.stars.push({
         x: Math.floor(2 + r() * (this.W - 4)),
-        y: Math.floor(3 + Math.pow(r(), 1.35) * (this.HOR - 26)),
+        y: Math.floor(3 + Math.pow(r(), 1.32) * (this.HOR - 24)),
         b: 0.35 + r() * 0.65,
         phase: r() * Math.PI * 2,
         speed: 0.7 + r() * 1.3,
-        cross: r() < 0.08,
+        cross: r() < 0.07,
       });
     }
   }
 
+  // Nubes esculturales cel-shaded de base recta y lengüetas (porte de scene.py)
   _initClouds() {
-    const rng = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-    const r = rng(7373);
+    const r = makeRng(73);
     const s = this.S;
     const specs = [
-      [13.0, 1.0], [10.0, 1.12], [14.5, 1.02], [9.0, 1.18], [12.0, 1.06], [8.2, 1.24],
+      [12.0, 7, 1.08],
+      [9.8, 6, 1.14],
+      [13.0, 8, 1.02],
+      [8.2, 5, 1.22],
+      [11.0, 7, 1.08],
+      [7.2, 5, 1.34],
+      [11.4, 6, 1.06],
+      [8.8, 6, 1.18],
     ];
-    this.cloudSprites = [];
-    for (const [R0, flat] of specs) {
-      const R = R0 * s * 1.55;
+    const sprites = [];
+    for (const [R0, nPuffs, flat] of specs) {
+      const R = R0 * s;
       const puffs = [
-        [0, -R * 0.78, R * 1.02],
-        [-R * (0.78 + r() * 0.2), -R * (0.46 + r() * 0.16), R * (0.66 + r() * 0.14)],
-        [R * (0.75 + r() * 0.22), -R * (0.44 + r() * 0.18), R * (0.62 + r() * 0.16)],
-        [-R * (1.4 + r() * 0.3), -R * (0.2 + r() * 0.14), R * (0.44 + r() * 0.12)],
-        [R * (1.38 + r() * 0.32), -R * (0.18 + r() * 0.16), R * (0.42 + r() * 0.12)],
-        [R * (r() * 0.5 - 0.25), -R * (1.0 + r() * 0.16), R * (0.46 + r() * 0.12)],
+        [0.0, -R * 0.80, R * 1.04],
+        [-R * (0.78 + r() * 0.18), -R * (0.46 + r() * 0.18), R * (0.68 + r() * 0.14)],
+        [R * (0.75 + r() * 0.23), -R * (0.44 + r() * 0.18), R * (0.64 + r() * 0.16)],
+        [-R * (1.42 + r() * 0.33), -R * (0.20 + r() * 0.16), R * (0.46 + r() * 0.12)],
+        [R * (1.40 + r() * 0.36), -R * (0.18 + r() * 0.16), R * (0.44 + r() * 0.12)],
       ];
+      if (nPuffs >= 6) {
+        const side = r() < 0.5 ? -1.0 : 1.0;
+        puffs.push([side * R * (0.22 + r() * 0.33), -R * (1.02 + r() * 0.18), R * (0.48 + r() * 0.14)]);
+      }
+      if (nPuffs >= 7) {
+        puffs.push([-R * (1.90 + r() * 0.32), -R * 0.14, R * (0.32 + r() * 0.10)]);
+        puffs.push([R * (1.90 + r() * 0.32), -R * 0.13, R * (0.30 + r() * 0.10)]);
+      }
+
+      const tailExt = Math.max(3, Math.round(4.5 * s));
+      const pad = 2 + tailExt;
       let minX = 1e9, maxX = -1e9, minY = 1e9;
       for (const [cx, cy, rad] of puffs) {
         minX = Math.min(minX, cx - rad * flat);
         maxX = Math.max(maxX, cx + rad * flat);
         minY = Math.min(minY, cy - rad);
       }
-      const pad = 3;
-      const w = Math.ceil(maxX - minX) + pad * 2 + 8;
-      const baseY = Math.ceil(-minY) + 3;
+      const w = Math.ceil(maxX - minX) + 2 * pad;
+      const baseY = Math.ceil(-minY) + 2;
       const h = baseY + 3;
       const offX = pad - minX;
-      const mask = new Uint8Array(w * h);
-      const shade = new Float32Array(w * h);
+
+      const inside = new Uint8Array(w * h);
       const bestZ = new Float32Array(w * h).fill(-1);
       const bestNy = new Float32Array(w * h);
+      const bestNx = new Float32Array(w * h);
       for (const [cx, cy, rad] of puffs) {
-        for (let y = 0; y < baseY; y++) {
-          for (let x = 0; x < w; x++) {
+        const x0 = Math.max(0, Math.floor(cx + offX - rad * flat) - 1);
+        const x1 = Math.min(w - 1, Math.ceil(cx + offX + rad * flat) + 1);
+        const y0 = Math.max(0, Math.floor(baseY + cy - rad) - 1);
+        const y1 = Math.min(h - 1, Math.ceil(baseY + cy + rad) + 1);
+        for (let y = y0; y <= y1; y++) {
+          for (let x = x0; x <= x1; x++) {
             const px = (x - (cx + offX)) / (rad * flat);
             const py = (y - (baseY + cy)) / rad;
             const d2 = px * px + py * py;
@@ -158,50 +215,83 @@ export class SceneRenderer {
               if (pz > bestZ[idx]) {
                 bestZ[idx] = pz;
                 bestNy[idx] = -py;
-                mask[idx] = 1;
+                bestNx[idx] = px;
               }
+              inside[idx] = 1;
             }
           }
         }
       }
-      // base recta + pequeñas lengüetas
-      for (let i = 0; i < w; i++) {
-        mask[baseY * w + i] = 0;
-        shade[baseY * w + i] = 0;
+      // Base horizontal recta: nada por debajo de baseY
+      for (let y = baseY + 1; y < h; y++) for (let x = 0; x < w; x++) inside[y * w + x] = 0;
+      // Finas lengüetas horizontales en la base
+      let lxEnd = -1, rxEnd = -1;
+      for (let x = 0; x < w; x++) {
+        if (inside[(baseY - 1) * w + x]) { if (lxEnd < 0) lxEnd = x; rxEnd = x; }
       }
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const idx = y * w + x;
-          if (!mask[idx]) continue;
-          const ny = bestNy[idx];
-          const relY = y / Math.max(1, baseY - 1);
-          let sh = 0.56 * (1 - clamp01(ny * 0.8 + 0.36)) + 0.44 * clamp01(relY);
-          if (y >= baseY - 2) sh = Math.max(sh, 0.82);
-          shade[idx] = sh;
+      if (rxEnd - lxEnd > 4) {
+        const tLeft = Math.max(0, lxEnd - tailExt);
+        const tRight = Math.min(w - 1, rxEnd + tailExt);
+        for (let x = tLeft; x <= rxEnd; x++) inside[baseY * w + x] = 1;
+        if (r() < 0.65) for (let x = lxEnd; x <= tRight; x++) inside[baseY * w + x] = 1;
+      }
+      // Recortar al bounding box real
+      let y0 = h, y1 = -1, x0 = w, x1 = -1;
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (inside[y * w + x]) { if (y < y0) y0 = y; if (y > y1) y1 = y; if (x < x0) x0 = x; if (x > x1) x1 = x; }
+      }
+      if (y1 < 0) continue;
+      const ww = x1 - x0 + 1, hh = y1 - y0 + 1;
+      const mask = new Uint8Array(ww * hh);
+      const shade = new Float32Array(ww * hh);
+      const nxArr = new Float32Array(ww * hh);
+      const rim = new Uint8Array(ww * hh);
+      const shelfH = Math.max(2, Math.round(2.4 * s));
+      for (let y = 0; y < hh; y++) {
+        const relY = y / Math.max(1, hh - 1);
+        const isShelf = y >= hh - shelfH;
+        for (let x = 0; x < ww; x++) {
+          const src = (y + y0) * w + (x + x0);
+          const dst = y * ww + x;
+          if (!inside[src]) continue;
+          mask[dst] = 1;
+          let dl = 0.56 * (1 - clamp01(-bestNy[src] * 0.80 + 0.36)) + 0.44 * relY;
+          if (isShelf) dl = Math.max(dl, 0.82);
+          shade[dst] = dl;
+          nxArr[dst] = bestNx[src];
+          const above = y > 0 ? inside[(y - 1 + y0) * w + (x + x0)] : 0;
+          if (!above) rim[dst] = 1;
         }
       }
-      this.cloudSprites.push({ w, h, baseY, mask, shade });
+      sprites.push({ w: ww, h: hh, mask, shade, nx: nxArr, rim });
     }
-    this.cloudLayout = [
-      { sprite: 0, x0: 175, y: 22, speed: 0.65, enter: 26 },
-      { sprite: 1, x0: 18, y: 36, speed: 0.78, enter: 29 },
-      { sprite: 2, x0: 110, y: 14, speed: 0.92, enter: 27 },
-      { sprite: 3, x0: 150, y: 60, speed: 0.48, enter: 25 },
-      { sprite: 4, x0: 66, y: 48, speed: 0.85, enter: 28 },
-      { sprite: 5, x0: 8, y: 74, speed: 0.58, enter: 31 },
+    this.cloudSprites = sprites;
+    const n = sprites.length;
+    // (sprite, x0 lógica, y en px de cielo, velocidad)
+    const layout = [
+      [3, 175.0, 40, 0.65],
+      [0, 14.0, 35, 0.78],
+      [1, 108.0, 31, 0.92],
+      [5, 146.0, 94, 0.48],
+      [2, 62.0, 48, 0.85],
+      [4, 5.0, 79, 0.58],
+      [6, 128.0, 33, 1.04],
+      [7, 48.0, 103, 0.44],
     ];
-    const sLogical = this.S;
-    this.cloudInstances = this.cloudLayout.map((c, i) => ({
-      sprite: c.sprite,
-      x0: c.x0 * sLogical,
-      y: Math.round(c.y * sLogical) + 4,
-      speed: c.speed * sLogical,
-      enterSpeed: (c.enter + (i % 3) * 2) * sLogical,
+    const skyScale = this.HOR / HORIZON;
+    this.cloudInstances = layout.map(([spI, x0, y, sp], idx) => ({
+      sprite: spI % n,
+      x0: x0 * s,
+      y: Math.round(y * skyScale),
+      speed: sp * s,
+      // Velocidad de entrada desde el borde cuando la nube se forma
+      enterSpeed: (26.0 + 2.5 * (idx % 4)) * s,
     }));
   }
 
   _initTerrain() {
-    const W = this.W, H = this.H, HOR = this.HOR, S = this.S;
+    const W = this.W, H = this.H, HOR = this.HOR, S = this.S, WB = this.WB;
+    const px = (v) => Math.round(v * S);
     // Control points (unidades lógicas de 210, igual que el escritorio)
     const farCtrl = [
       [0, 14], [8, 17], [16, 20], [24, 16], [34, 14], [48, 11],
@@ -318,7 +408,7 @@ export class SceneRenderer {
     }
 
     // Facetas de Los Morros (mismas aristas que el escritorio)
-    const ridgeX = (x0, slopeV, amp, freq, ph, xr, dy) => {
+    const ridgeX = (x0, slopeV, amp, freq, ph, dy) => {
       const tri = Math.asin(Math.sin(dy * freq + ph)) * (2 / Math.PI);
       return x0 + slopeV * dy + amp * tri;
     };
@@ -347,16 +437,16 @@ export class SceneRenderer {
         if (midMask[idx]) {
           const xr = xs[x];
           const dy = dyM[idx];
-          const rMog = ridgeX(13.5, -0.10, 0.8, 0.25, 0.4, xr, dy);
-          const rTw = ridgeX(53.0, -0.12, 1.2, 0.22, 0.3, xr, dy);
-          const rFarSub = ridgeX(62.5, -0.15, 0.9, 0.24, 1.5, xr, dy);
-          const rFaro = ridgeX(71.2, -0.10, 1.5, 0.18, 1.1, xr, dy);
-          const rTooth = ridgeX(82.0, 0.12, 0.8, 0.25, 0.8, xr, dy);
-          const rDomeL = ridgeX(135.5, -0.14, 1.3, 0.20, 0.6, xr, dy);
-          const rDomeM = ridgeX(149.0, 0.08, 1.4, 0.19, 1.8, xr, dy);
-          const rDomeR = ridgeX(161.0, 0.14, 1.1, 0.22, 0.9, xr, dy);
-          const rWing = ridgeX(172.0, 0.16, 1.0, 0.23, 2.1, xr, dy);
-          const rMini = ridgeX(194.2, 0.10, 0.7, 0.26, 0.5, xr, dy);
+          const rMog = ridgeX(13.5, -0.10, 0.8, 0.25, 0.4, dy);
+          const rTw = ridgeX(53.0, -0.12, 1.2, 0.22, 0.3, dy);
+          const rFarSub = ridgeX(62.5, -0.15, 0.9, 0.24, 1.5, dy);
+          const rFaro = ridgeX(71.2, -0.10, 1.5, 0.18, 1.1, dy);
+          const rTooth = ridgeX(82.0, 0.12, 0.8, 0.25, 0.8, dy);
+          const rDomeL = ridgeX(135.5, -0.14, 1.3, 0.20, 0.6, dy);
+          const rDomeM = ridgeX(149.0, 0.08, 1.4, 0.19, 1.8, dy);
+          const rDomeR = ridgeX(161.0, 0.14, 1.1, 0.22, 0.9, dy);
+          const rWing = ridgeX(172.0, 0.16, 1.0, 0.23, 2.1, dy);
+          const rMini = ridgeX(194.2, 0.10, 0.7, 0.26, 0.5, dy);
           const rightFace = (
             (xr >= rMog && xr < 17.5) ||
             (xr >= rTw && xr < 58.8) ||
@@ -437,78 +527,192 @@ export class SceneRenderer {
       snowDepth[x] = ((HOR - midTop[x]) / S) > 22 ? d : 0;
     }
 
+    // ---- Arboleda lejana izquierda (perfil continuo)
+    const farW = Math.min(W, px(44));
+    const farTreelineH = new Float32Array(W);
+    for (let x = 0; x < farW; x++) {
+      const xr = xs[x];
+      const tl = (3.4 + 2.4 * Math.sin(xr * 0.28 + 0.5) + 1.6 * Math.sin(xr * 0.62 + 1.9) + 0.8 * Math.cos(xr * 1.15))
+        * clamp(1.0 - Math.max(0, xr - 32.0) / 12.0, 0.25, 1.0) * S;
+      farTreelineH[x] = clamp(Math.round(tl), 1, Math.max(2, px(9)));
+    }
+    const farPalms = [[px(11), px(10)], [px(26), px(9)]];
+
+    // ---- Primer plano: promontorio izquierdo y banco en silueta (como el escritorio)
+    const promTop = new Int32Array(W), fgTop = new Int32Array(W), waterLimitY = new Int32Array(W);
+    for (let x = 0; x < W; x++) {
+      const xr = xs[x];
+      const promR = clamp(153.5 - 16.5 * Math.exp(-(((xr - 12.0) / 28.0) ** 2)) + 0.8 * Math.sin(xr * 0.35 + 0.4), 134, 153);
+      promTop[x] = Math.round(WB - (153 - promR) * S);
+      const fgR = clamp(150.4
+        - 10.5 * Math.exp(-(((xr - 8.0) / 24.0) ** 2))
+        - 11.0 * Math.exp(-(((xr - 201.0) / 25.0) ** 2))
+        + 0.7 * Math.sin(xr * 0.45 + 0.6), 136, 152);
+      fgTop[x] = Math.round(WB - (153 - fgR) * S);
+      waterLimitY[x] = Math.min(fgTop[x], x < px(52) ? promTop[x] : WB);
+    }
+
+    // ---- Destellos horizontales y ondas de lluvia en el lago
+    const rng2 = makeRng(104);
+    this.ripples = [];
+    for (let i = 0; i < 95; i++) {
+      const ry = Math.round(HOR + 3 * S + rng2() * ((WB - 5 * S) - (HOR + 3 * S)));
+      const rx = Math.round(6 * S + rng2() * ((W - 16 * S) - (6 * S)));
+      const depF = (ry - HOR) / Math.max(1, WB - HOR);
+      const len = Math.max(2, Math.round((2.5 + rng2() * (3.0 + depF * 7.0)) * S));
+      const phase = rng2() * Math.PI * 2;
+      const speed = 0.7 + rng2() * 0.9;
+      const bright = rng2() < 0.42;
+      if (rx + len >= W - 2) continue;
+      this.ripples.push({ x: rx, y: ry, len, phase, speed, bright });
+    }
+    this.splashes = [];
+    for (let i = 0; i < 52; i++) {
+      const sy = Math.round(HOR + 5 * S + rng2() * ((WB - 6 * S) - (HOR + 5 * S)));
+      const sx = Math.round(14 * S + rng2() * ((W - 14 * S) - (14 * S)));
+      const phase = rng2();
+      const period = 0.65 + rng2() * 0.6;
+      this.splashes.push({ x: sx, y: sy, phase, period });
+    }
+
     this.terrain = {
       r0, rows, size, tonesL, tonesR, farMask, midMask, hbMask, hfMask,
       dyM, dyF, dyB, capZone, hazeMask, snowDepth, farTop, midTop, hbTop, hfTop,
+      farTreelineH, farW, farPalms, promTop, fgTop, waterLimitY,
     };
   }
 
-  _initWater() {
-    const rng = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-    const r = rng(104);
-    this.ripples = [];
-    for (let i = 0; i < 26; i++) {
-      const y = Math.floor(lerp(this.HOR + 6, this.HOR + 105 * this.S, r()));
-      const x = Math.floor(lerp(6, this.W - 26, r()));
-      this.ripples.push({
-        x, y,
-        len: Math.max(3, Math.round(lerp(3, 11, r()))),
+  _initTrees() {
+    const S = this.S, HOR = this.HOR, WB = this.WB, W = this.W, T = this.terrain;
+    const r = makeRng(517);
+
+    // Árboles de la orilla derecha (samán, ceiba, cují y 1 araguaney junto a la cabaña)
+    const rightTrees = [
+      [163, 2, 22, "araguaney", 22],
+      [175, 2, 28, "samán", 23],
+      [185, 2, 33, "ceiba", 25],
+      [196, 3, 27, "samán", 27],
+      [206, 3, 20, "cují", 28],
+    ];
+    this.midTrees = rightTrees.map(([tx, byOff, th, kind, sd]) => ({
+      x: Math.round(tx * S),
+      base: HOR + Math.round(byOff * S),
+      h: Math.max(8, Math.round(th * S)),
+      kind, seed: sd,
+      phase: r() * Math.PI * 2,
+      amp: 0.45 + r() * 0.33,
+    }));
+    // Dos árboles detrás/izquierda de la cabaña
+    this.backTrees = [
+      { x: Math.round(128 * S), base: HOR - 1, h: Math.max(6, Math.round(15 * S)), kind: "samán", seed: 31, phase: 128 * 0.7, amp: 0.35 },
+      { x: Math.round(135 * S), base: HOR - 1, h: Math.max(6, Math.round(11 * S)), kind: "cují", seed: 32, phase: 135 * 0.7, amp: 0.35 },
+    ];
+    this.midPalms = [
+      { x: Math.round(157 * S), base: HOR + Math.round(2 * S), h: Math.round(21 * S), lean: -3.0 * S, phase: 0.4, amp: 0.7 },
+      { x: Math.round(190 * S), base: HOR + Math.round(2 * S), h: Math.round(25 * S), lean: 4.0 * S, phase: 2.1, amp: 0.8 },
+    ];
+    this.shoreBushes = [[159, 5], [166, 6], [173, 5], [181, 7], [189, 5], [197, 6], [204, 5]].map(([bx, bw]) => ({
+      x: Math.round(bx * S), base: HOR - 1, bw: Math.max(3, Math.round(bw * S)),
+    }));
+    this.forePalms = [
+      { x: Math.round(4 * S), base: T.fgTop[Math.round(4 * S)] + 2, h: Math.round(22 * S), lean: 5.0 * S, phase: 0.8, amp: 0.85 },
+      { x: Math.round(205 * S), base: T.fgTop[Math.min(W - 1, Math.round(205 * S))] + 2, h: Math.round(23 * S), lean: -5.0 * S, phase: 2.4, amp: 0.85 },
+    ];
+
+    // Eneas (cattails) y briznas finas espaciadas a lo largo de la orilla
+    const cattailSpecs = [
+      [10, 23, -0.8], [15, 29, 0.5], [20, 20, 1.0], [25, 32, -0.4],
+      [30, 24, 0.8], [36, 18, 1.2], [42, 14, -0.5],
+      [177, 17, -0.8], [183, 24, 0.6], [189, 20, -0.5], [196, 28, 0.8], [201, 21, -0.4],
+    ];
+    this.cattails = cattailSpecs.map(([cxR, chR, lean0]) => {
+      const cx = clamp(Math.round(cxR * S), 1, W - 2);
+      return {
+        x: cx,
+        base: T.waterLimitY[cx] + 2,
+        h: Math.max(6, Math.round(chR * S)),
+        lean0: lean0 * S,
         phase: r() * Math.PI * 2,
-        speed: 0.7 + r() * 0.9,
+      };
+    });
+    const nReeds = Math.max(75, Math.round(78 * S));
+    this.reeds = [];
+    for (let i = 0; i < nReeds; i++) {
+      let bx = Math.round((i + 0.5) * (W - 4) / nReeds) + 2 + Math.floor(r() * 3) - 1;
+      bx = clamp(bx, 1, W - 2);
+      const xrB = bx / S;
+      const edgeBoost = 1.0 + 1.15 * (Math.exp(-(((xrB - 22.0) / 22.0) ** 2)) + Math.exp(-(((xrB - 190.0) / 22.0) ** 2)));
+      this.reeds.push({
+        x: bx,
+        base: T.waterLimitY[bx] + 2,
+        h: (2.5 + r() * 4.3) * edgeBoost * S,
+        lean0: (r() * 2 - 1) * 1.3 * S,
+        phase: r() * Math.PI * 2,
+        amp: 0.45 + r() * 0.65,
       });
     }
-  }
 
-  _initTrees() {
-    const S = this.S;
-    const hor = this.HOR;
-    // Árboles de la orilla derecha (samán, ceiba, cují, araguaney) + palmas
-    this.trees = [
-      { x: 112, h: 17, kind: "samán", phase: 0.2, amp: 0.7 },
-      { x: 126, h: 20, kind: "ceiba", phase: 1.4, amp: 0.7 },
-      { x: 141, h: 16, kind: "samán", phase: 2.5, amp: 0.65 },
-      { x: 180, h: 18, kind: "araguaney", phase: 0.9, amp: 0.7 },
-      { x: 193, h: 21, kind: "ceiba", phase: 3.1, amp: 0.75 },
-      { x: 205, h: 18, kind: "samán", phase: 4.0, amp: 0.7 },
-      { x: 216, h: 16, kind: "cují", phase: 5.2, amp: 0.65 },
-      { x: 8, h: 15, kind: "samán", phase: 1.8, amp: 0.65 },
-      { x: 22, h: 18, kind: "ceiba", phase: 2.9, amp: 0.7 },
-    ];
-    this.trees = this.trees.map((tr) => ({
-      ...tr,
-      xPx: Math.round(tr.x * S),
-      base: hor + Math.round(1 * S),
-    }));
-    // Palmas / chaguaramos
-    this.palms = [
-      { x: 34, h: 19, lean: -3, phase: 0.5, amp: 0.7 },
-      { x: 222, h: 21, lean: 4, phase: 2.1, amp: 0.8 },
-      { x: 101, h: 15, lean: 2.5, phase: 1.3, amp: 0.65 },
-    ].map((p) => ({ ...p, xPx: Math.round(p.x * S), base: hor + Math.round(1 * S), hPx: Math.round(p.h * S) }));
+    // Aves diurnas
+    this.birds = [];
+    for (let i = 0; i < 4; i++) {
+      this.birds.push({
+        x0: r() * W,
+        y: (0.20 + r() * 0.34) * HOR,
+        speed: (1.2 + r() * 1.0) * S,
+        phase: r() * Math.PI * 2,
+        dir: r() < 0.5 ? 1 : -1,
+      });
+    }
+
+    // Luciérnagas nocturnas agrupadas entre los juncos de ambas orillas
+    const reedZones = [[8 * S, 46 * S], [168 * S, 203 * S], [54 * S, 156 * S]];
+    this.fireflies = [];
+    for (let idx = 0; idx < 16; idx++) {
+      const [zx0, zx1] = idx < 7 ? reedZones[0] : idx < 14 ? reedZones[1] : reedZones[2];
+      const fx = zx0 + r() * (zx1 - zx0);
+      const bankY = T.waterLimitY[clamp(Math.round(fx), 0, W - 1)];
+      const fy = bankY - (2.0 + r() * (idx < 14 ? 20.0 : 5.0)) * S;
+      this.fireflies.push({
+        x: fx,
+        y: clamp(fy, HOR + 4, WB - 3),
+        phase: r() * Math.PI * 2,
+        speed: 0.9 + r() * 0.95,
+      });
+    }
   }
 
   _initParticles() {
-    const rng = (seed) => () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-    const r = rng(909);
+    const r = makeRng(909);
+    const S = this.S, W = this.W, WB = this.WB;
+    // Lluvia: gotas largas y nítidas (densidad continua desde 0)
+    const nRain = Math.max(200, Math.round(180 * S));
+    const stepLo = Math.max(4, Math.round(3.5 * S));
+    const stepHi = Math.max(7, Math.round(7.5 * S));
     this.rainDrops = [];
-    for (let i = 0; i < 90; i++) {
+    for (let i = 0; i < nRain; i++) {
       this.rainDrops.push({
-        x: r() * (this.W + 30), y: r() * (this.H + 20),
-        speed: 120 + r() * 90, len: 2 + Math.floor(r() * 3),
-        slant: 0.12 + r() * 0.16, bright: r() < 0.4,
+        x: r() * (W + 40 * S),
+        y: r() * (WB + 24 * S),
+        speed: (115 + r() * 60) * S,
+        steps: stepLo + Math.floor(r() * (stepHi - stepLo + 1)),
+        bright: r() < 0.45,
+        slant: 0.18 + r() * 0.12,
       });
     }
+    // Nieve: copos suaves a la deriva
+    const nSnow = Math.max(160, Math.round(145 * S));
     this.snowFlakes = [];
-    for (let i = 0; i < 70; i++) {
+    for (let i = 0; i < nSnow; i++) {
       this.snowFlakes.push({
-        x: r() * this.W, y: r() * this.H, speed: 18 + r() * 26,
-        sway: 4 + r() * 10, freq: 0.5 + r() * 1.2, phase: r() * 6.28,
-        drift: -3 + r() * 9, big: r() < 0.35,
+        x: r() * W,
+        y: r() * (WB + 10 * S),
+        speed: (9 + r() * 10) * S,
+        sway: (2.5 + r() * 4.0) * S,
+        phase: r() * Math.PI * 2,
+        freq: 0.6 + r() * 0.8,
+        big: r() < 0.22,
+        drift: (0.8 + r() * 1.8) * S,
       });
-    }
-    this.fireflies = [];
-    for (let i = 0; i < 6; i++) {
-      this.fireflies.push({ x: 20 + r() * 60, y: this.H - 82 - r() * 42, phase: r() * 6.28, speed: 0.5 + r() });
     }
   }
 
@@ -571,8 +775,9 @@ export class SceneRenderer {
       else if (elev < 0.58) pal = blend(P.golden, P.day, smoothstep((elev - 0.26) / 0.32));
       else { pal = {}; for (const k of PALETTE_KEYS) pal[k] = P.day[k].slice(); }
       const sunX = 20 * S + p * (W - 40 * S);
-      const sunY = (HOR - 4 * S) - Math.pow(elev, 0.78) * (HOR * 0.62);
-      const sunR = (10.5 + 5.5 * (1 - elev) ** 2) * S;
+      // Arco solar amplio por el cielo vertical (disco limpio, más grande al ras del horizonte)
+      const sunY = (HOR - 4 * S) - Math.pow(elev, 0.78) * (HOR * 0.69);
+      const sunR = (9.6 + 5.2 * Math.pow(1 - elev, 2)) * S;
       sun = { x: sunX, y: sunY, elev, p, r: sunR };
     } else {
       let prevSunset, nextSunrise, twi;
@@ -602,8 +807,8 @@ export class SceneRenderer {
         const qq = (now - rise) / (12 * 3600000);
         if (qq >= 0 && qq <= 1) {
           const mx = 22 * S + qq * (W - 44 * S);
-          const my = (HOR - 6 * S) - Math.pow(Math.sin(Math.PI * qq), 0.82) * (HOR * 0.60);
-          moon = { x: mx, y: my, q: qq, phase, illum, r: 9.5 * S, day: sun !== null };
+          const my = (HOR - 6 * S) - Math.pow(Math.sin(Math.PI * qq), 0.82) * (HOR * 0.69);
+          moon = { x: mx, y: my, q: qq, phase, illum, r: 9.2 * S, day: sun !== null };
           break;
         }
       }
@@ -718,14 +923,14 @@ export class SceneRenderer {
     if (this.cur.sun) this._drawSun();
     if (this.cur.moon) this._drawMoon();
     this._drawClouds();
-    this._drawWeatherSky();
+    this._drawAmbient();            // estrellas fugaces, arcoíris, fuegos (sobre nubes, tras montañas)
     this._drawMountains();
     this._drawShoreCabinTrees();
     this._drawWater();
-    this._drawForeground();
+    this._drawLakeProps();
     if (cond.fog > 0.02) this._drawFog();
-    this._drawWeatherParticles();
-    this._drawAmbient();
+    this._drawWeatherParticles();   // humo + ondas de lluvia + lluvia/nieve/granizo/relámpago
+    this._drawForeground();         // promontorio, banco, palmas, juncos, aves, luciérnagas
     this._flush();
   }
 
@@ -772,7 +977,7 @@ export class SceneRenderer {
       for (let x = 0; x < W; x++) {
         let u = baseU;
         if (hasSun) {
-          const dx = (x - sun.x) / (W * 0.42), dy = (y - sun.y) / (HOR * 0.52);
+          const dx = (x - sun.x) / (W * 0.40), dy = (y - sun.y) / (HOR * 0.52);
           u = clamp01(u + Math.exp(-(dx * dx + dy * dy)) * (0.24 + 0.14 * (1 - sun.elev)) * glowVis);
         } else if (hasMoon && glowVis > 0) {
           const dx = (x - moon.x) / (W * 0.34), dy = (y - moon.y) / (HOR * 0.46);
@@ -813,35 +1018,48 @@ export class SceneRenderer {
     if (dim < 0.32) return;
     const col = sun.elev < 0.38 ? mix(pal.sun_core, pal.sun_body, 0.22) : pal.sun_body;
     this._disc(sun.x, sun.y, sun.r, col, this.HOR);
-    if (sun.elev >= 0.38) this._disc(sun.x, sun.y, Math.max(1.5, sun.r - 2.2 * this.S), pal.sun_core, this.HOR);
+    if (sun.elev >= 0.38) {
+      this._disc(sun.x, sun.y, Math.max(1.0, sun.r - Math.max(1.5, 1.8 * this.S)), pal.sun_core, this.HOR);
+    }
   }
 
   _drawMoon() {
     const { pal, cond, moon } = this.cur;
-    if (cond.cloud > 0.93 || cond.fog > 0.75) return;
+    const dayDim = moon.day ? 0.42 : 1.0;
+    const dim = dayDim * (1 - 0.78 * cond.cloud - 0.55 * cond.fog);
+    if (dim < 0.22) return;
     const r = moon.r;
     const cx = moon.x, cy = moon.y;
-    if (cy - r >= this.HOR) return;
-    const vis = Math.max(0, 1 - 0.8 * cond.cloud);
-    const core = mix(pal.sky_low, pal.moon_core, vis);
-    const crater = mix(pal.sky_low, pal.moon_crater, vis);
-    const earth = mix(pal.sky_low, pal.sky_hor, 0.35);
+    if (cy + r < 0 || cy - r >= this.HOR) return;
     const alpha = Math.PI * (1 - 2 * moon.phase);
-    const craters = [[-0.28, -0.2, 0.2], [0.22, 0.12, 0.16], [-0.05, 0.34, 0.13], [0.3, -0.32, 0.1]];
-    for (let y = Math.max(0, Math.floor(cy - r - 1)); y < Math.min(this.HOR, Math.ceil(cy + r + 1)); y++) {
-      for (let x = Math.max(0, Math.floor(cx - r - 1)); x < Math.min(this.W, Math.ceil(cx + r + 1)); x++) {
+    const sinA = Math.sin(alpha), cosA = Math.cos(alpha);
+    const maria = [
+      [-0.26, -0.22, 0.28], [-0.04, -0.32, 0.20],
+      [0.25, 0.14, 0.22], [-0.18, 0.34, 0.15], [0.35, -0.26, 0.13],
+    ];
+    const earth = lin2(pal.sky_low, 0.65, pal.sky_hor, 0.35);
+    const core = moon.day ? lin2(pal.moon_core, 0.65, pal.sky_low, 0.35) : pal.moon_core;
+    const crater = moon.day ? lin2(pal.moon_crater, 0.55, pal.sky_low, 0.45) : pal.moon_crater;
+    const y0 = Math.max(0, Math.floor(cy - r - 1));
+    const y1 = Math.min(this.HOR, Math.ceil(cy + r + 1));
+    const x0 = Math.max(0, Math.floor(cx - r - 1));
+    const x1 = Math.min(this.W, Math.ceil(cx + r + 1));
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
         const nx = (x + 0.5 - cx) / r, ny = (y + 0.5 - cy) / r;
         const d2 = nx * nx + ny * ny;
         if (d2 > 1) continue;
         const nz = Math.sqrt(Math.max(0, 1 - d2));
-        const lit = nx * Math.sin(alpha) + nz * Math.cos(alpha) > 0;
-        let c = lit ? core : earth;
-        if (lit) {
-          for (const [ccx, ccy, cr] of craters) {
-            if ((nx - ccx) ** 2 + (ny - ccy) ** 2 < cr * cr) { c = crater; break; }
-          }
+        const lit = nx * sinA + nz * cosA > -0.02;
+        if (!lit) {
+          if (!moon.day) this._p(x, y, earth);
+          continue;
         }
-        this._p(x, y, c);
+        let isMaria = false;
+        for (const [mx, my, mr] of maria) {
+          if ((nx - mx) ** 2 + (ny - my) ** 2 <= mr * mr) { isMaria = true; break; }
+        }
+        this._p(x, y, isMaria ? crater : core);
       }
     }
   }
@@ -852,12 +1070,12 @@ export class SceneRenderer {
     const W = this.W, HOR = this.HOR;
     const cover = cond.cloud;
     const n = this.cloudInstances.length;
-    const thresholds = [0.03, 0.12, 0.21, 0.30, 0.39, 0.48];
+    const thresholds = [0.03, 0.12, 0.21, 0.30, 0.39, 0.48, 0.57, 0.66];
     const drift = 0.32 + 1.05 * Math.min(1, cond.wind) + 0.45 * cond.rain;
     if (!this.cloudState) {
       this.cloudState = this.cloudInstances.map((_, i) => ({
         pos: this.cloudInstances[i].x0,
-        vis: clamp01((cover - thresholds[i % thresholds.length]) / 0.22),
+        vis: cover < 0.03 ? 0 : clamp01((cover - thresholds[i % thresholds.length]) / 0.22),
         entering: false,
       }));
       this.cloudLastT = t;
@@ -904,7 +1122,7 @@ export class SceneRenderer {
       for (let y = 0; y < HOR; y++) {
         const v = y / HOR;
         for (let x = 0; x < W; x++) {
-          const und = 0.5 + 0.5 * Math.sin(x * 0.048 + 0.7 * Math.sin(y * 0.09));
+          const und = 0.5 + 0.5 * Math.sin((x / this.S) * 0.048 + 0.7 * Math.sin((y / this.S) * 0.09));
           const shade = clamp01(0.26 + 0.46 * v + 0.26 * (und - 0.5));
           const sc = shade * 3;
           const seg = Math.floor(sc);
@@ -917,6 +1135,9 @@ export class SceneRenderer {
     }
 
     const sunX = sun ? sun.x : -9999;
+    const rimK = sun ? clamp01((0.5 - cond.rain) / 0.2) : 0;
+    const rimCol = sun && rimK > 0.02 ? mix(pal.sun_core, cTop, 0.35) : null;
+    const deepK = clamp01(Math.max((cond.rain - 0.15) / 0.45, (cover - 0.72) / 0.22));
     for (let i = 0; i < n; i++) {
       const inst = this.cloudInstances[i], st = this.cloudState[i];
       const opacity = st.vis;
@@ -926,28 +1147,30 @@ export class SceneRenderer {
       const x = ((st.pos % (W + ww)) + (W + ww)) % (W + ww) - ww;
       const y = inst.y;
       const cx = x + ww * 0.5;
-      const sunDir = sun ? clamp((sunX - cx) / (60 * this.S), -1, 1) : 0;
-      const deepK = clamp01(Math.max((cond.rain - 0.15) / 0.45, (cover - 0.72) / 0.22));
-      const rimK = sun ? clamp01((0.5 - cond.rain) / 0.2) : 0;
-      const nearSun = sun && Math.abs(cx - sunX) < 85 * this.S;
-      for (let sy = 0; sy < hh; sy++) {
-        const yy = y + sy;
-        if (yy < 0 || yy >= HOR) continue;
-        for (let sx = 0; sx < ww; sx++) {
-          const idx = sy * ww + sx;
-          if (!sp.mask[idx]) continue;
-          const bx = Math.round(x) + sx;
-          if (bx < 0 || bx >= W) continue;
-          if (opacity < 0.96 && opacity <= bayerAt(bx, yy)) continue;
-          const sh = clamp01(sp.shade[idx]);
-          let tone = sh < 0.30 ? 0 : sh < 0.72 ? 1 : 2;
-          if (deepK > 0.01 && sh > 1 - 0.16 * deepK) tone = 3;
-          let c = ramp[tone];
-          if (nearSun && rimK > 0.02 && sy <= 1) {
-            c = mix(c, mix(pal.sun_core, cTop, 0.35), rimK);
+      const sunDir = sun ? clamp((sunX - cx) / (45 * this.S), -1, 1) : 0;
+      const sunBias = sun ? -0.18 * sunDir : 0;
+      const nearSun = sun && Math.abs(cx - sunX) < 64 * this.S;
+      for (const wrap of [0, W]) {
+        const xBase = Math.round(x) - wrap;
+        for (let sy = 0; sy < hh; sy++) {
+          const yy = y + sy;
+          if (yy < 0 || yy >= HOR) continue;
+          const row = sy * ww;
+          for (let sx = 0; sx < ww; sx++) {
+            const idx = row + sx;
+            if (!sp.mask[idx]) continue;
+            const bx = xBase + sx;
+            if (bx < 0 || bx >= W) continue;
+            if (opacity < 0.96 && opacity <= bayerAt(bx, yy)) continue;
+            const sh = clamp01(sp.shade[idx] + sunBias * sp.nx[idx]);
+            let tone = sh < 0.30 ? 0 : sh < 0.72 ? 1 : 2;
+            if (deepK > 0.01 && sh > 1 - 0.16 * deepK) tone = 3;
+            let c = ramp[tone];
+            if (nearSun && rimCol && sp.rim[idx] && rimK > 0.02) c = mix(c, rimCol, rimK);
+            this._p(bx, yy, c);
           }
-          this._p(bx, yy, c);
         }
+        if (wrap === 0 && xBase >= 0 && xBase + ww <= W) break;
       }
     }
   }
@@ -955,7 +1178,7 @@ export class SceneRenderer {
   // ------------------------------------------------------------------ terrain
   _drawMountains() {
     const { pal, cond, sun, moon } = this.cur;
-    const T = this.terrain, W = this.W, HOR = this.HOR, S = this.S, r0 = T.r0;
+    const T = this.terrain, W = this.W, HOR = this.HOR, r0 = T.r0;
     const lightFromRight = sun ? sun.p >= 0.5 : moon ? moon.q >= 0.5 : false;
     const flatWeather = Math.min(0.75, 0.55 * cond.cloud + 0.35 * cond.rain + 0.40 * cond.fog);
     const cDeep = pal.mtn_shadow, cMid = pal.mtn_mid, cLit = pal.mtn_light;
@@ -1004,299 +1227,893 @@ export class SceneRenderer {
     }
   }
 
-  // ---------------------------------------------------- shore, cabin & trees
-  _drawShoreCabinTrees() {
-    const { pal, cond, sun, nightW, t, now } = this.cur;
-    const S = this.S, W = this.W, HOR = this.HOR;
-    // Orilla fina en el horizonte
-    this._rect(0, HOR - 1, W - 1, HOR - 1, mix(pal.hill_front, pal.mtn_far, 0.35));
-
-    // Árboles (detrás de la cabaña)
-    const windEff = cond.wind;
-    for (const tr of this.trees) {
-      this._drawTree(tr, pal, cond, now, windEff, t);
-    }
-    for (const pm of this.palms) this._drawPalm(pm, pal, cond, t, windEff);
-
-    // Cabaña (x lógica 163 → centro)
-    const cx = this.px(163);
-    const baseY = HOR;
-    const bodyW = Math.round(9.5 * S), bodyH = Math.round(8.5 * S);
-    const wallTop = baseY - bodyH;
-    const lit = nightW > 0.22 || cond.rain > 0.25 || cond.cloud > 0.78 || (sun && sun.elev < 0.22);
-    const roofC = mix(pal.house_roof, pal.house_trim, 0.22), roofHi = pal.house_roof_hi;
-    // cuerpo
-    this._rect(cx - bodyW, wallTop, cx + bodyW, baseY - 1, pal.house_lit);
-    this._rect(cx + bodyW - Math.max(1, Math.round(3 * S)), wallTop, cx + bodyW, baseY - 1, pal.house_side);
-    // techo a dos aguas con alero
-    const over = Math.round(2.4 * S);
-    const peakY = wallTop - Math.round(8 * S);
-    for (let yy = peakY; yy < wallTop; yy++) {
-      const tt = (yy - peakY) / Math.max(1, wallTop - peakY - 1);
-      const hw = Math.round((tt * 0.85 + 0.15) * (bodyW + over));
-      this._rect(cx - hw, yy, cx + hw, yy, yy <= peakY + 1 ? roofHi : roofC);
-    }
-    this._rect(cx - bodyW - over, wallTop, cx + bodyW + over, wallTop, roofHi);
-    // ventanas con cruceta
-    const wC = lit ? pal.house_window_lit : pal.house_window_dark;
-    const frame = lit ? mix(pal.house_window_lit, pal.house_trim, 0.48) : mix(pal.house_lit, pal.house_trim, 0.4);
-    const ww = Math.max(2, Math.round(1.8 * S)), wh = Math.max(2, Math.round(2.8 * S));
-    for (const wx of [cx - Math.round(5.2 * S), cx + Math.round(1.4 * S)]) {
-      const wy0 = wallTop + Math.round(2.6 * S);
-      this._rect(wx - 1, wy0 - 1, wx + ww + 1, wy0 + wh + 1, frame);
-      this._rect(wx, wy0, wx + ww, wy0 + wh, wC);
-      this._line(wx + Math.floor(ww / 2), wy0, wx + Math.floor(ww / 2), wy0 + wh, frame);
-      this._line(wx, wy0 + Math.floor(wh / 2), wx + ww, wy0 + Math.floor(wh / 2), frame);
-    }
-    // puerta
-    const doorW = Math.max(1, Math.round(1.5 * S));
-    this._rect(cx - doorW, baseY - Math.round(4.6 * S), cx + doorW, baseY - 1, pal.house_trim);
-
-    // Muelle y bote amarrado (se dibujan antes del agua para reflejarse)
-    const dockY = HOR;
-    const dockX0 = cx - Math.round(30 * S), dockX1 = cx - Math.round(11 * S);
-    this._rect(dockX0, dockY, dockX1, dockY + Math.max(1, Math.round(1.4 * S)), pal.dock_top);
-    for (let xx = dockX0 + 2; xx < dockX1; xx += Math.max(4, Math.round(4.5 * S))) {
-      this._rect(xx, dockY, xx, dockY + Math.round(3 * S), pal.dock_dark);
-    }
-    const boatX = dockX0 - Math.round(6 * S);
-    const bobY = Math.round(Math.sin(t * 1.8) * 0.8 * S);
-    this._rect(boatX - Math.round(6 * S), dockY + Math.round(2.2 * S) + bobY, boatX + Math.round(6 * S), dockY + Math.round(3.4 * S) + bobY, pal.boat_dark);
-    this._rect(boatX - Math.round(4 * S), dockY + Math.round(1.4 * S) + bobY, boatX + Math.round(4 * S), dockY + Math.round(2.1 * S) + bobY, pal.boat_light);
-    this._line(boatX, dockY + Math.round(1.2 * S) + bobY, boatX + Math.round(1 * S), dockY - Math.round(1 * S), pal.dock_dark);
-
-    // chimenea + humo condicionado
-    const chX = cx + Math.round(5.2 * S), chTop = peakY - Math.round(1.5 * S);
-    this._rect(chX, chTop, chX + Math.max(2, Math.round(2 * S)), chTop + Math.round(6 * S), mix(pal.house_roof, pal.house_trim, 0.35));
-    const hour = pseudoParts(now).hour;
-    const temp = this.cur.env.temp;
-    const heating = temp <= 24.5 || hour >= 18 || hour <= 7 || cond.snow > 0.08 || cond.rain > 0.25 || cond.cloud > 0.78;
-    if (heating && cond.rain < 0.65) {
-      const smHi = mix(pal.cloud_top, pal.sky_hor, 0.18), smLo = mix(pal.cloud_mid, pal.sky_low, 0.28);
-      const driftX = (6 + 11.5 * windEff) * S;
+  // ---------------------------------------------- trees (port de morros.py)
+  _treeTemplate(kind, h, seed) {
+    const key = `${kind}|${h}|${seed}`;
+    const cached = this.treeTemplates.get(key);
+    if (cached) return cached;
+    let seedNum = 1000 + h * 37 + seed * 131;
+    for (let i = 0; i < kind.length; i++) seedNum += kind.charCodeAt(i) * 17;
+    const r = makeRng(seedNum);
+    const widthFactor = kind === "samán" || kind === "cují" ? 1.95 : 1.60;
+    const sw = Math.max(16, Math.round(h * widthFactor) + 10);
+    const sh = h + 6;
+    const ax = sw >> 1, ay = sh - 2;
+    const trunk = new Uint8Array(sh * sw);
+    const canopy = new Uint8Array(sh * sw);
+    const clusters = [];
+    let trunkFrac;
+    if (kind === "samán") {
       for (let i = 0; i < 7; i++) {
-        const ph = (t * 0.16 + i / 7) % 1;
-        const px = Math.round(chX + 1 + ph * driftX + Math.sin(ph * 5.5 + t * 1.1) * 1.4 * S);
-        const py = Math.round(chTop - ph * 22 * S);
-        if (ph < 0.28) this._rect(px, py, px + 1, py + 1, smHi);
-        else if (ph < 0.62) { this._p(px, py, smHi); this._p(px + 1, py - 1, smLo); this._p(px - 1, py - 1, smLo); }
-        else if (i % 2 === 0) this._p(px, py, smLo);
+        const u = i / 6;
+        const dx = (u * 2 - 1) * h * 0.56 + (r() * 2 - 1) * 0.04 * h;
+        const dy = -h * (0.64 + 0.12 * Math.sin(u * Math.PI)) + (r() * 2 - 1) * 0.03 * h;
+        clusters.push([dx, dy, h * (0.18 + r() * 0.07), h * (0.11 + r() * 0.04)]);
+      }
+      clusters.push([-h * 0.24, -h * 0.80, h * 0.22, h * 0.14]);
+      clusters.push([h * 0.22, -h * 0.79, h * 0.22, h * 0.14]);
+      clusters.push([0.0, -h * 0.86, h * 0.25, h * 0.15]);
+      trunkFrac = 0.48;
+    } else if (kind === "araguaney") {
+      for (let i = 0; i < 6; i++) {
+        const ang = -Math.PI * 0.5 + (i - 2.5) * 0.52;
+        const dx = Math.cos(ang) * h * 0.30 + (r() * 2 - 1) * 0.04 * h;
+        const dy = Math.sin(ang) * h * 0.36 - h * 0.56 + (r() * 2 - 1) * 0.03 * h;
+        clusters.push([dx, dy, h * (0.17 + r() * 0.05), h * (0.15 + r() * 0.05)]);
+      }
+      clusters.push([0.0, -h * 0.78, h * 0.24, h * 0.19]);
+      trunkFrac = 0.45;
+    } else if (kind === "cují") {
+      for (let i = 0; i < 6; i++) {
+        const u = i / 5;
+        const dx = (u * 2 - 1) * h * 0.50;
+        const dy = -h * (0.66 + 0.05 * Math.sin(u * Math.PI));
+        clusters.push([dx, dy, h * 0.20, h * 0.10]);
+      }
+      clusters.push([0.0, -h * 0.76, h * 0.24, h * 0.11]);
+      trunkFrac = 0.42;
+    } else { // ceiba
+      clusters.push([-h * 0.48, -h * 0.74, h * 0.20, h * 0.11]);
+      clusters.push([h * 0.48, -h * 0.74, h * 0.20, h * 0.11]);
+      clusters.push([-h * 0.24, -h * 0.83, h * 0.23, h * 0.13]);
+      clusters.push([h * 0.24, -h * 0.83, h * 0.23, h * 0.13]);
+      clusters.push([0.0, -h * 0.90, h * 0.25, h * 0.13]);
+      trunkFrac = 0.60;
+    }
+
+    const lean = h >= 18 ? Math.floor(r() * 3) - 1 : 0;
+    const trunkTop = ay - Math.max(3, Math.round(h * trunkFrac));
+    const tHalf = Math.max(0, Math.round(h / 26));
+    for (let yy = Math.max(0, trunkTop); yy <= Math.min(sh - 1, ay); yy++) {
+      const frac = (yy - trunkTop) / Math.max(1, ay - trunkTop);
+      const halfw = frac > 0.22 ? tHalf : Math.max(0, tHalf - 1);
+      const off = Math.round(lean * (1 - frac));
+      for (let xx = ax + off - halfw; xx <= ax + off; xx++) {
+        if (xx >= 0 && xx < sw) trunk[yy * sw + xx] = (xx === ax + off - halfw && halfw > 0) ? 2 : 1;
       }
     }
-  }
-
-  _drawTree(tr, pal, cond, now, windEff, t) {
-    const S = this.S;
-    const month = pseudoParts(now).month;
-    const aragFull = tr.kind === "araguaney" && (month === 3 || month === 4);
-    const aragPart = tr.kind === "araguaney" && (month === 2 || month === 5);
-    const wind = tr.amp * (0.45 + 1.55 * windEff);
-    const dx = Math.round(clamp(Math.sin(t * 1.15 + tr.phase) * wind * 0.7 * S, -2 * S, 2 * S));
-    const h = Math.round(tr.h * S);
-    const x = tr.xPx, base = tr.base;
-    const trunkC = mix(pal.house_trim, pal.tree_dark, 0.45);
-    // tronco
-    this._rect(x - 1, base - Math.round(h * 0.45), x, base - 1, trunkC);
-    // follaje: 3 tonos en racimos
-    let dark = pal.tree_dark, mid = pal.tree_mid, light = pal.tree_light, rim = pal.tree_rim;
-    if (aragFull) {
-      const gold = pal.sun_body, warm = pal.house_window_lit, bark = pal.house_trim;
-      dark = mix(mix(bark, gold, 0.32), pal.band, 0.2); mid = mix(mix(gold, warm, 0.2), bark, 0.15); light = gold; rim = pal.sun_core;
-    } else if (aragPart) {
-      dark = mix(pal.tree_dark, pal.sun_body, 0.25); mid = mix(pal.tree_mid, pal.sun_body, 0.35);
-      light = mix(pal.tree_light, pal.sun_body, 0.45); rim = mix(pal.sun_body, pal.sun_core, 0.4);
+    const lineTrunk = (x0, y0, x1, y1) => {
+      x0 = Math.round(x0); y0 = Math.round(y0); x1 = Math.round(x1); y1 = Math.round(y1);
+      const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+      const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+      let err = dx + dy;
+      for (let guard = 0; guard < 300; guard++) {
+        if (x0 >= 0 && x0 < sw && y0 >= 0 && y0 < sh) trunk[y0 * sw + x0] = 1;
+        if (x0 === x1 && y0 === y1) break;
+        const e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x0 += sx; }
+        if (e2 <= dx) { err += dx; y0 += sy; }
+      }
+    };
+    for (let i = 0; i < Math.min(4, clusters.length); i++) {
+      const [dx, dy] = clusters[i];
+      lineTrunk(ax + lean, trunkTop, ax + dx * 0.65, ay + dy * 0.78);
     }
-    const cy = base - Math.round(h * 0.68);
-    const crownW = Math.round(h * 0.62);
-    const crownH = Math.round(h * 0.42);
-    // racimos de copa (elipse superior + 2 laterales)
-    const blobs = [
-      [x + dx, cy - Math.round(crownH * 0.25), crownW * 0.78, crownH * 0.72],
-      [x + dx - Math.round(crownW * 0.55), cy + Math.round(crownH * 0.1), crownW * 0.55, crownH * 0.5],
-      [x + dx + Math.round(crownW * 0.55), cy + Math.round(crownH * 0.12), crownW * 0.55, crownH * 0.5],
-    ];
-    for (let yy = Math.round(cy - crownH * 1.25); yy <= Math.round(cy + crownH); yy++) {
-      for (let xx = Math.round(x + dx - crownW); xx <= Math.round(x + dx + crownW); xx++) {
-        let best = -1, shadeV = 0;
-        for (const [bcx, bcy, brx, bry] of blobs) {
-          const u = (xx + 0.5 - bcx) / brx, v = (yy + 0.5 - bcy) / bry;
-          const d = u * u + v * v;
-          if (d <= 1) {
-            const z = 1 - d;
-            if (z > best) {
-              const diag = (-u - v) * 0.25 + 0.1; // luz superior izquierda
-              best = z;
-              shadeV = clamp01(0.45 - 0.35 * v + diag + (r01(tr.x, xx, yy, 0, 0) - 0.5) * 0.06);
+
+    const filled = new Uint8Array(sh * sw);
+    const bestZ = new Float32Array(sh * sw).fill(-1);
+    const bestNy = new Float32Array(sh * sw);
+    for (const [dx, dy, rxx, ryy] of clusters) {
+      const cx = ax + dx, cy = ay + dy;
+      const rx = Math.max(1.5, rxx), ry = Math.max(1.5, ryy);
+      const x0 = Math.max(0, Math.floor(cx - rx)), x1 = Math.min(sw - 1, Math.ceil(cx + rx));
+      const y0 = Math.max(0, Math.floor(cy - ry)), y1 = Math.min(sh - 1, Math.ceil(cy + ry));
+      for (let y = y0; y <= y1; y++) {
+        const py = (y - cy) / ry;
+        for (let x = x0; x <= x1; x++) {
+          const px = (x - cx) / rx;
+          const d2 = px * px + py * py;
+          if (d2 <= 1) {
+            const idx = y * sw + x;
+            const pz = Math.sqrt(Math.max(0, 1 - d2)) * Math.min(rx, ry);
+            if (pz > bestZ[idx]) {
+              bestZ[idx] = pz;
+              bestNy[idx] = -py;
             }
+            filled[idx] = 1;
           }
         }
-        if (best < 0) continue;
-        let c = shadeV < 0.3 ? dark : shadeV < 0.68 ? mid : light;
-        if (shadeV > 0.86 && yy < cy) c = rim;
-        this._p(xx, yy, c);
+      }
+    }
+    let ymin = sh, ymax = -1;
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) if (filled[y * sw + x]) { if (y < ymin) ymin = y; if (y > ymax) ymax = y; }
+    }
+    const snow = new Uint8Array(sh * sw);
+    if (ymax >= 0) {
+      for (let y = 0; y < sh; y++) {
+        const relY = clamp01((y - ymin) / Math.max(1, ymax - ymin));
+        for (let x = 0; x < sw; x++) {
+          const idx = y * sw + x;
+          if (!filled[idx]) continue;
+          const val = 0.54 * (bestNy[idx] * 0.65 + 0.35) + 0.46 * (1 - relY);
+          let code = 3;
+          if (val >= 0.60) code = 5;
+          else if (val >= 0.32) code = 4;
+          const topEdge = y === 0 || !filled[(y - 1) * sw + x];
+          if (topEdge) {
+            if (val > 0.50) code = 6;
+            snow[idx] = 1;
+            if (y + 1 < sh && filled[(y + 1) * sw + x]) snow[(y + 1) * sw + x] = 1;
+          }
+          canopy[idx] = code;
+        }
+      }
+    }
+    const tmpl = { kind, trunk, canopy, snow, sw, sh, ax, ay };
+    this.treeTemplates.set(key, tmpl);
+    return tmpl;
+  }
+
+  _stampTree(tr, sunRight, t) {
+    const { pal, cond } = this.cur;
+    const S = this.S, w = this.W, H = this.H;
+    const kind = tr.kind || "samán";
+    const tmpl = this._treeTemplate(kind, Math.round(tr.h), tr.seed || 0);
+    const { sw, sh, ax, ay } = tmpl;
+    const ox = Math.round(tr.x) - ax;
+    const oy = Math.round(tr.base) - ay;
+    const windEff = tr.amp * (0.45 + 1.55 * cond.wind);
+    const maxSw = Math.max(2, this.px(2));
+    const dxSway = Math.max(-maxSw, Math.min(maxSw, Math.round(Math.sin(t * 1.15 + tr.phase) * windEff * 0.7 * S)));
+    const month = pseudoParts(this.cur.now).month;
+    const aragFull = kind === "araguaney" && (month === 3 || month === 4);
+    const aragPart = kind === "araguaney" && (month === 2 || month === 5);
+    let dark, midC, light, rimC;
+    if (aragFull) {
+      const gold = pal.sun_body, warm = pal.house_window_lit, bark = pal.house_trim;
+      dark = lin3(bark, 0.48, gold, 0.32, pal.band, 0.20);
+      midC = lin3(gold, 0.65, warm, 0.20, bark, 0.15);
+      light = lin2(gold, 0.80, warm, 0.20);
+      rimC = lin2(pal.sun_core, 0.45, gold, 0.55);
+    } else if (aragPart) {
+      dark = pal.tree_dark;
+      midC = lin2(pal.tree_mid, 0.62, pal.sun_body, 0.38);
+      light = lin2(pal.sun_body, 0.65, pal.tree_light, 0.35);
+      rimC = lin2(pal.sun_body, 0.85, pal.sun_core, 0.15);
+    } else {
+      dark = pal.tree_dark;
+      midC = pal.tree_mid;
+      light = pal.tree_light;
+      rimC = pal.tree_rim;
+    }
+    const trunkD = lin2(pal.house_trim, 0.50, pal.tree_dark, 0.50);
+    const trunkL = lin2(pal.house_trim, 0.72, pal.tree_mid, 0.28);
+    const snowC = mul(pal.mtn_snow, 0.94);
+    const showSnow = cond.snow > 0.30;
+    const lut = [null, trunkD, trunkL, dark, midC, light, rimC];
+    const blit = (codes, shiftX, overrideColor) => {
+      const x0 = ox + shiftX;
+      for (let sy = 0; sy < sh; sy++) {
+        const yy = oy + sy;
+        if (yy < 0 || yy >= H) continue;
+        for (let sx = 0; sx < sw; sx++) {
+          const code = codes[sy * sw + sx];
+          if (!code) continue;
+          const xx = x0 + sx;
+          if (xx < 0 || xx >= w) continue;
+          this._p(xx, yy, overrideColor || lut[code]);
+        }
+      }
+    };
+    blit(tmpl.trunk, 0);
+    blit(tmpl.canopy, dxSway);
+    if (showSnow) blit(tmpl.snow, dxSway, snowC);
+    void sunRight;
+  }
+
+  _drawPalm(pm, silhouette, t, cond) {
+    const { pal } = this.cur;
+    const S = this.S, W = this.W, H = this.H;
+    const bx = Math.round(pm.x), by = Math.round(pm.base), h = Math.round(pm.h);
+    const windEff = pm.amp * (0.45 + 1.55 * cond.wind);
+    const sway = Math.sin(t * 1.3 + pm.phase) * windEff * 1.4 * S;
+    const trunkC = silhouette ? pal.band : lin2(pal.house_trim, 0.55, pal.tree_dark, 0.45);
+    const frondDk = silhouette ? pal.band : pal.tree_dark;
+    const frondHi = silhouette ? pal.band : pal.tree_light;
+    let topX = bx, topY = by - h;
+    for (let dy = 0; dy < h; dy++) {
+      const u = dy / Math.max(1, h - 1);
+      const xx = Math.round(bx + (pm.lean + sway) * Math.pow(u, 1.35));
+      const yy = by - dy;
+      if (yy >= 0 && yy < H) {
+        if (xx >= 0 && xx < W) this._p(xx, yy, trunkC);
+        if (u < 0.28 && xx + 1 >= 0 && xx + 1 < W) this._p(xx + 1, yy, trunkC);
+      }
+      if (dy === h - 1) { topX = xx; topY = yy; }
+    }
+    const frondLen = Math.max(6, Math.round(h * 0.36));
+    const angles = [-2.70, -2.15, -1.58, -1.02, -0.45, 0.12];
+    for (let idx = 0; idx < angles.length; idx++) {
+      const ang = angles[idx] + (sway / Math.max(1, S)) * 0.04;
+      const col = (idx >= 1 && idx <= 3 && !silhouette) ? frondHi : frondDk;
+      let pxPrev = topX, pyPrev = topY;
+      for (let step = 1; step <= frondLen; step++) {
+        const us = step / frondLen;
+        const fx = Math.round(topX + Math.cos(ang) * step);
+        const fy = Math.round(topY + Math.sin(ang) * step * 0.65 + (2.5 * S) * us * us);
+        this._line(pxPrev, pyPrev, fx, fy, col);
+        pxPrev = fx; pyPrev = fy;
       }
     }
   }
 
-  _drawPalm(pm, pal, cond, t, windEff) {
-    const S = this.S;
-    const wind = pm.amp * (0.45 + 1.55 * windEff);
-    const sway = Math.sin(t * 1.3 + pm.phase) * wind * 1.2 * S;
-    const bx = pm.xPx, base = pm.base, h = pm.hPx;
-    const trunkC = mix(pal.house_trim, pal.tree_dark, 0.55);
-    const trunkHi = mix(pal.house_trim, pal.tree_mid, 0.35);
-    const topX = bx + pm.lean * S * 0.55 + sway;
-    const topY = base - h;
-    for (let yy = base; yy > topY; yy--) {
-      const u = (base - yy) / h;
-      const xx = Math.round(bx + (topX - bx) * (u * u) + Math.sin(u * 2.6 + pm.phase) * 0.9 * S * (1 - u));
-      this._p(xx, yy, trunkC);
-      this._p(xx + 1, yy, yy % 3 === 0 ? trunkHi : trunkC);
-    }
-    // pencas arqueadas y caídas
-    const fronds = [[-1.0, 8.5], [-0.62, 10.5], [-0.25, 11.5], [0.15, 11.0], [0.55, 10.0], [0.92, 8.0]];
-    for (let fi = 0; fi < fronds.length; fi++) {
-      const [dir, len0] = fronds[fi];
-      const len = Math.round(len0 * S);
-      const colA = fi % 2 === 0 ? pal.tree_dark : pal.tree_mid;
-      const colB = fi % 2 === 0 ? pal.tree_light : pal.tree_dark;
-      const flutter = Math.sin(t * 1.6 + pm.phase + fi) * 0.6 * S * wind;
-      for (let k = 0; k <= len; k++) {
-        const u = k / len;
-        const xx = Math.round(topX + dir * k * 0.9 + flutter * u * u * 2);
-        const yy = Math.round(topY + Math.sin(u * Math.PI * 0.5) * len * 0.18 + u * u * len * 0.62 - (1 - u) * 1.5 * S);
-        this._p(xx, yy, u < 0.55 ? colB : colA);
-        if (u > 0.2 && u < 0.9 && k % 2 === 0) this._p(xx, yy + 1, colA);
+  // ---------------------------------------------------- shore, cabin & trees
+  _drawShoreCabinTrees() {
+    const { pal, cond, sun, nightW, t } = this.cur;
+    const S = this.S, W = this.W, HOR = this.HOR, T = this.terrain;
+    const px = this.px;
+    const sunRight = !!(sun && sun.p > 0.52);
+
+    // 1. Arboleda lejana izquierda en 3 tonos sólidos + 2 chaguaramos lejanos
+    const farDark = lin2(pal.tree_dark, 0.52, pal.mtn_shadow, 0.48);
+    const farMid = lin2(pal.tree_mid, 0.62, pal.mtn_mid, 0.38);
+    const farHi = lin2(pal.tree_light, 0.48, pal.mtn_mid, 0.52);
+    for (let x = 0; x < T.farW; x++) {
+      const th = Math.round(T.farTreelineH[x]);
+      for (let dy = 0; dy < th; dy++) {
+        const yy = HOR - 1 - dy;
+        if (yy < 0 || yy >= HOR) continue;
+        let col;
+        if (dy >= th - Math.max(1, px(1)) && Math.floor(x / Math.max(1, px(1))) % 3 !== 0) col = farHi;
+        else if (dy >= th - Math.max(2, px(2.5))) col = farMid;
+        else col = farDark;
+        this._p(x, yy, col);
       }
     }
-    // cogollo
-    this._rect(Math.round(topX) - 1, Math.round(topY) - 1, Math.round(topX) + 1, Math.round(topY), pal.tree_mid);
-    this._p(Math.round(topX), Math.round(topY) - 1, pal.tree_rim);
+    for (const [pX, pH] of T.farPalms) {
+      for (let dy = 0; dy < pH; dy++) {
+        const yy = HOR - 1 - dy;
+        const leanX = pX + (dy > (pH >> 1) ? 1 : 0);
+        if (yy >= 0) this._p(leanX, yy, farDark);
+      }
+      const cy = HOR - 1 - pH;
+      const fr = Math.max(2, px(2.5));
+      for (let step = 1; step <= fr; step++) {
+        this._p(pX + 1 - step, cy + (step >> 1), farMid);
+        this._p(pX + 1 + step, cy + (step >> 1), farMid);
+        this._p(pX + 1 - step, cy - 1 + (step >> 1), farDark);
+        this._p(pX + 1 + step, cy - 1 + (step >> 1), farDark);
+      }
+    }
+
+    // 2. Orillas finas en el horizonte
+    this._rect(0, HOR - 1, px(43) - 1, HOR - 1, pal.tree_dark);
+    this._rect(px(128), HOR - 1, W - 1, HOR, pal.tree_dark);
+
+    // 3. Árboles detrás de la cabaña
+    for (const tr of this.backTrees) this._stampTree(tr, sunRight, t);
+
+    // 4. Arboleda venezolana de la orilla derecha (samán, ceiba, cují, palmas y 1 araguaney)
+    for (const tr of [...this.midTrees].sort((a, b) => b.h - a.h)) this._stampTree(tr, sunRight, t);
+    for (const pm of this.midPalms) this._drawPalm(pm, false, t, cond);
+    for (const b of this.shoreBushes) {
+      for (let dy = 0; dy < b.bw; dy++) {
+        const hw = Math.max(1, Math.round((b.bw - dy) * 1.15));
+        const yy = b.base - dy;
+        for (let dx = -hw; dx <= hw; dx++) {
+          const xx = b.x + dx;
+          if (xx < 0 || xx >= W || yy < 0 || yy >= HOR) continue;
+          const col = dy >= b.bw - Math.max(1, px(1.1)) ? pal.tree_light : dy >= b.bw / 2 ? pal.tree_mid : pal.tree_dark;
+          this._p(xx, yy, col);
+        }
+      }
+    }
+
+    // 5. Cabaña 3D de alta definición asentada en y = HOR - 1
+    const yb = HOR - 1;
+    const snowF = cond.snow;
+    const sunOnRight = !!(sun && sun.p > 0.58);
+    const gableCol = sunOnRight ? pal.house_side : pal.house_lit;
+    const sideCol = sunOnRight ? mul(pal.house_lit, 0.93) : pal.house_side;
+    const eaveShd = mul(gableCol, 0.66);
+    const sideShd = mul(sideCol, 0.70);
+    const roofC = pal.house_roof;
+    const roofHi = pal.house_roof_hi;
+    const roofDk = mul(roofC, 0.68);
+    const trimC = pal.house_trim;
+
+    const gx0 = px(132), gx1 = px(142);
+    const gcx = (gx0 + gx1) >> 1;
+    const sx0 = gx1 + 1, sx1 = px(157);
+    const wallH = Math.max(6, px(8));
+    const gableH = Math.max(5, px(6.2));
+    const wallTop = yb - wallH;
+    const peakY = wallTop - gableH;
+
+    // Chimenea con remate
+    const chx0 = px(150), chx1 = px(152.2);
+    const chy0 = peakY - Math.max(2, px(3.5));
+    this._rect(chx0, chy0, chx1, wallTop, trimC);
+    this._rect(chx0, chy0, chx1 - 1, chy0, roofHi);
+    this.cabinSmoke = { x: px(151), y: chy0 };
+
+    // Fachada izquierda a dos aguas (bloques limpios + líneas finas de tablones)
+    this._rect(gx0, wallTop, gx1, yb, gableCol);
+    const plankCol = mul(gableCol, 0.91);
+    for (let py = wallTop + Math.max(2, px(2.2)); py < yb; py += Math.max(2, px(2.5))) {
+      this._rect(gx0, py, gx1, py, plankCol);
+    }
+    const halfSpan = Math.max(1, Math.floor((gx1 - gx0) / 2));
+    for (let dy = 0; dy <= gableH; dy++) {
+      const yy = peakY + dy;
+      const hw = Math.round(halfSpan * (dy / Math.max(1, gableH)));
+      this._rect(gcx - hw, yy, gcx + hw, yy, gableCol);
+      this._p(gcx - hw, yy, eaveShd);
+      this._p(gcx + hw, yy, eaveShd);
+    }
+
+    // Muro lateral derecho + sombra continua bajo el alero + cimiento de piedra
+    const sideTop = wallTop + Math.max(1, px(1));
+    this._rect(sx0, sideTop, sx1, yb, sideCol);
+    this._rect(sx0, sideTop, sx1, sideTop + Math.max(0, px(0.8)), sideShd);
+    this._rect(gx0 - 1, yb, sx1 + 1, yb, trimC);
+
+    // Faldón lateral del techo con hileras limpias de tejas
+    const roofLen = sx1 - gx1 + Math.max(1, px(1));
+    for (let dy = 0; dy <= gableH + Math.max(1, px(1)); dy++) {
+      const yy = peakY + dy;
+      const fracR = dy / Math.max(1, gableH + Math.max(1, px(1)));
+      const rxStart = gcx + Math.round(halfSpan * fracR);
+      const rxEnd = rxStart + roofLen;
+      for (let xx = rxStart; xx <= rxEnd; xx++) {
+        let col;
+        if (dy <= Math.max(0, px(0.6))) col = snowF > 0.35 ? pal.mtn_snow : roofHi;
+        else if (yy >= sideTop) col = roofDk;
+        else {
+          const shingleRow = dy % Math.max(2, px(2.0)) === 0;
+          const shingleCol = (xx + dy) % Math.max(3, px(3.0)) === 0;
+          col = (shingleRow && shingleCol) ? roofHi : roofC;
+          if (snowF > 0.35 && dy <= gableH / 2) col = mul(pal.mtn_snow, 0.95);
+        }
+        this._p(xx, yy, col);
+      }
+    }
+
+    // Alero frontal limpio a dos aguas
+    const overhang = Math.max(1, px(1.5));
+    for (let dy = 0; dy <= gableH + overhang; dy++) {
+      const yy = peakY - 1 + dy;
+      const hw = Math.round((halfSpan + overhang) * (dy / Math.max(1, gableH + overhang)));
+      const topC = snowF > 0.35 ? pal.mtn_snow : roofHi;
+      this._p(gcx - hw, yy, topC);
+      this._p(gcx - hw, yy + 1, roofDk);
+      if (hw <= halfSpan + 1) this._p(gcx + hw, yy, dy < 3 ? roofHi : roofC);
+    }
+
+    // Ventanas con cruceta fina de 1 px y puerta
+    const litWindows = nightW > 0.22 || cond.rain > 0.25 || cond.cloud > 0.78 || (sun && sun.elev < 0.22);
+    const wPane = litWindows ? pal.house_window_lit : pal.house_window_dark;
+    const wFrame = litWindows ? lin2(pal.house_window_lit, 0.52, trimC, 0.48) : mul(gableCol, 0.68);
+
+    // Ventanita del ático
+    const aw = Math.max(1, px(0.8));
+    const ay0 = peakY + Math.max(2, px(2.8));
+    this._rect(gcx - aw, ay0, gcx + aw, ay0 + Math.max(1, px(1.3)), wPane);
+
+    // Ventana principal de la fachada con cruceta
+    const fwHw = Math.max(2, px(2.2));
+    const fy0 = wallTop + Math.max(2, px(1.8));
+    const fy1 = yb - Math.max(2, px(2.2));
+    this._rect(gcx - fwHw, fy0, gcx + fwHw, fy1, wPane);
+    this._rect(gcx, fy0, gcx, fy1, wFrame);
+    const fMidY = (fy0 + fy1) >> 1;
+    this._rect(gcx - fwHw, fMidY, gcx + fwHw, fMidY, wFrame);
+
+    // Puerta lateral + dos ventanas laterales con cruceta
+    const dx0 = sx0 + Math.max(1, px(1.6));
+    const dx1 = dx0 + Math.max(1, px(1.6));
+    this._rect(dx0, yb - Math.max(4, px(4.5)), dx1, yb - 1, mul(trimC, 0.82));
+    const swY0 = sideTop + Math.max(2, px(1.8));
+    const swY1 = yb - Math.max(2, px(2.0));
+    const swW = Math.max(2, px(2.8));
+    for (const wx0 of [dx1 + Math.max(2, px(2.0)), dx1 + Math.max(5, px(6.5))]) {
+      const wx1 = Math.min(sx1 - 1, wx0 + swW);
+      if (wx1 > wx0) {
+        this._rect(wx0, swY0, wx1, swY1, wPane);
+        const mxw = (wx0 + wx1) >> 1;
+        const myw = (swY0 + swY1) >> 1;
+        this._rect(mxw, swY0, mxw, swY1, wFrame);
+        this._rect(wx0, myw, wx1, myw, wFrame);
+      }
+    }
+
+    // Muelle de madera (x_ref = 112..131) en la línea de orilla
+    this._rect(px(112), yb, gx0 - 1, yb, pal.dock_top);
   }
 
   // ------------------------------------------------------------------- water
   _drawWater() {
-    const { pal, cond, sun, moon, nightW, t } = this.cur;
+    const { pal, cond, sun, moon, t } = this.cur;
     const W = this.W, HOR = this.HOR, WB = this.WB, S = this.S;
     const hWater = WB - HOR;
     const rain = cond.rain;
+
+    // 1-2. Tonos base del agua por bandas + reflejo espejo planado
     for (let dy = 0; dy < hWater; dy++) {
       const y = HOR + dy;
       const dep = dy / Math.max(1, hWater - 1);
       const scaled = dep * 2;
       const seg = Math.floor(scaled);
-      const seam = clamp(((scaled - seg) - 0.58) / 0.42, 0, 1);
+      const seam = clamp((scaled - seg - 0.58) / 0.42, 0, 1);
       const seamQ = Math.floor(seam * 4 + 0.5) / 4;
       const srcY = clamp(HOR - 1 - Math.round(dy * 1.08), 0, HOR - 1);
       const rippleRow = (dy % Math.max(3, Math.round(3.5 * S))) === 0;
-      const fade = clamp01((dep - 0.56) / 0.44 + 0.30 * rain);
+      const fade = clamp((dep - 0.56) / 0.44 + 0.30 * rain, 0, 1);
       const fadeQ = Math.floor(fade * 4 + 0.5) / 4;
       const slitPeriod = Math.max(4, Math.round(4.5 * S));
-      const slitPhase = dy % slitPeriod === 0;
+      const slitPhase = dy % slitPeriod === 0 && dy >= 2 * S;
+      const zigAmp = 1.8 * S * (0.3 + 0.7 * dep);
       for (let x = 0; x < W; x++) {
         const b4 = bayerAt(x, y);
-        const wIdx = clamp(seg + ((seamQ > b4 && seg < 2) ? 1 : 0), 0, 2);
+        const wIdx = clamp(seg + (seamQ > b4 && seg < 2 ? 1 : 0), 0, 2);
         const waterC = wIdx === 0 ? pal.water_far : wIdx === 1 ? pal.water_mid : pal.water_near;
-        const zig = rippleRow ? Math.round(Math.sin(dy / S * 0.65 - t * 2.0 + x / S * 0.05) * (1.8 * S * (0.3 + 0.7 * dep))) : 0;
+        const zig = rippleRow ? Math.round(Math.sin((dy / S) * 0.65 - t * 2.0 + (x / S) * 0.05) * zigAmp) : 0;
         const sx = clamp(x + zig, 0, W - 1);
         const si = (srcY * W + sx) * 3;
-        const refl = [this.buf[si] * 0.78 + pal.water_mid[0] * 0.22, this.buf[si + 1] * 0.78 + pal.water_mid[1] * 0.22, this.buf[si + 2] * 0.78 + pal.water_mid[2] * 0.22];
-        const slits = slitPhase && dy >= 2 * S && Math.sin(x / S * 0.07 + dy / S * 0.5 - t * 1.6) > (0.32 - 0.35 * dep);
-        const useBase = (fadeQ > b4) || slits;
-        this._p(x, y, useBase ? waterC : refl);
+        const slits = slitPhase && Math.sin((x / S) * 0.07 + (dy / S) * 0.5 - t * 1.6) > (0.32 - 0.35 * dep);
+        const o = (y * W + x) * 3;
+        if (fadeQ > b4 || slits) {
+          this.buf[o] = waterC[0]; this.buf[o + 1] = waterC[1]; this.buf[o + 2] = waterC[2];
+        } else {
+          this.buf[o] = this.buf[si] * 0.78 + pal.water_mid[0] * 0.22;
+          this.buf[o + 1] = this.buf[si + 1] * 0.78 + pal.water_mid[1] * 0.22;
+          this.buf[o + 2] = this.buf[si + 2] * 0.78 + pal.water_mid[2] * 0.22;
+        }
       }
     }
-    // Línea de horizonte brillante
-    const hl = mix(pal.water_light, pal.water_far, 0.35);
-    this._rect(0, HOR - 1, W - 1, HOR - 1, pal.water_light);
-    this._rect(W * 0.42, HOR - 2, W * 0.58, HOR - 2, hl);
-    // Olas / rizos
-    for (const rp of this.ripples) {
-      const a = 0.5 + 0.5 * Math.sin(t * rp.speed + rp.phase);
-      if (a < 0.35) continue;
-      const col = a > 0.75 ? mix(pal.water_light, pal.ripple, 0.35) : pal.ripple;
-      this._rect(rp.x + Math.sin(t * 0.4 + rp.phase) * 2, rp.y, rp.x + rp.len, rp.y, col);
+
+    // 3. Línea horizontal luminosa de 1 px en el horizonte (solo orilla abierta)
+    const horLineCol = lin2(pal.sky_hor, 0.62, pal.water_light, 0.38);
+    const xOpen0 = this.px(43), xOpen1 = this.px(112), gap0 = this.px(62), gap1 = this.px(66);
+    for (let x = 0; x < W; x++) {
+      const open = x >= xOpen0 && x < xOpen1 && !(x >= gap0 && x < gap1);
+      const o = (HOR * W + x) * 3;
+      if (open) {
+        this.buf[o] = horLineCol[0]; this.buf[o + 1] = horLineCol[1]; this.buf[o + 2] = horLineCol[2];
+      } else {
+        this.buf[o] = this.buf[o] * 0.70 + pal.band[0] * 0.30;
+        this.buf[o + 1] = this.buf[o + 1] * 0.70 + pal.band[1] * 0.30;
+        this.buf[o + 2] = this.buf[o + 2] * 0.70 + pal.band[2] * 0.30;
+      }
     }
-    // Columna de sol / luna en franjas horizontales limpias
-    const src = sun || moon;
-    if (src) {
-      const strength = sun
-        ? Math.max(0, 1 - 0.72 * cond.cloud - 0.4 * cond.rain - 0.4 * cond.fog)
-        : Math.max(0, 1 - 0.75 * cond.cloud - 0.35 * cond.fog) * 0.85;
-      if (strength > 0.2) {
-        const colC = mix(pal.water_light, pal.water_mid, 1 - strength * 0.8);
-        const colWarm = mix(pal.water_light, pal.sun_body, 0.25);
-        const colSlice = sun ? colWarm : colC;
-        const cxBase = src.x;
-        const maxDepth = Math.round(hWater * 0.78 * (0.55 + 0.45 * strength));
-        const step = Math.max(3, Math.round(3.6 * S));
-        for (let dy = 4; dy < maxDepth; dy += step) {
-          const rel = dy / maxDepth;
-          if (Math.sin(dy * 0.9 + t * 1.4) < -0.55 + rel * 0.4) continue;
-          const halfW = (4 + 15 * rel) * S * (0.75 + 0.25 * Math.sin(dy * 0.7 + t * 1.1));
-          const jitter = Math.sin(dy * 0.33 + t * 1.3) * 4 * S * rel;
-          const cy = HOR + dy;
-          const h = Math.max(2, Math.round((1.2 + 1.8 * (1 - rel)) * S * 0.6));
-          for (let ty = 0; ty < h; ty++) {
-            const yy = cy + ty;
-            if (yy >= WB) break;
-            for (let x = Math.round(cxBase + jitter - halfW); x <= Math.round(cxBase + jitter + halfW); x++) {
-              const nx = (x - (cxBase + jitter)) / Math.max(1, halfW);
-              if (Math.abs(nyc(ty, h)) + nx * nx <= 1.05) this._p(x, yy, ty === 0 ? colSlice : colC);
+
+    // 4. Columna luminosa del Sol / Luna con lengüetas horizontales
+    let body = null;
+    if (sun) {
+      const sunVis = 1.0 - 1.15 * cond.cloud - 0.75 * cond.rain - 0.55 * cond.fog;
+      if (sunVis > 0.08) {
+        body = {
+          cx: sun.x, bodyR: sun.r,
+          vis: sunVis * (0.65 + 0.35 * (1.0 - sun.elev)),
+          hi: pal.sun_core, mid: lin2(pal.water_light, 0.76, pal.sun_body, 0.24),
+        };
+      }
+    } else if (moon && !moon.day) {
+      const moonVis = (1.0 - 1.12 * cond.cloud - 0.75 * cond.rain - 0.55 * cond.fog) * (0.4 + 0.6 * moon.illum);
+      if (moonVis > 0.08) {
+        body = { cx: moon.x, bodyR: moon.r, vis: moonVis, hi: pal.moon_core, mid: lin2(pal.moon_core, 0.68, pal.ripple, 0.32) };
+      }
+    }
+    if (body) {
+      const bandThick = Math.max(1, Math.round(1.4 * S));
+      const endRow = hWater - Math.round(3 * S);
+      for (let dRow = 1; dRow < endRow; dRow++) {
+        const u = dRow / hWater;
+        const dRef = dRow / S;
+        const waveS = Math.sin(dRef * 1.25 - t * 2.3 + 0.6 * Math.sin(dRef * 0.35 + t));
+        if (waveS < -0.56) continue;
+        const wob = Math.sin(dRef * 0.55 - t * 1.5) * (0.6 + 1.8 * u) * S;
+        const baseHw = body.bodyR * 0.65 * (1.0 - 0.45 * u) + (2.0 + 9.0 * Math.pow(u, 0.85)) * S;
+        const halfW = baseHw * Math.min(1.0, 0.48 + 0.62 * body.vis) * (0.76 + 0.24 * waveS);
+        const rowCx = body.cx + wob;
+        const y = HOR + dRow;
+        const x0 = Math.max(0, Math.round(rowCx - halfW)), x1 = Math.min(W - 1, Math.round(rowCx + halfW));
+        for (let x = x0; x <= x1; x++) this._p(x, y, body.mid);
+        const coreHw = halfW * 0.64;
+        const cx0 = Math.max(0, Math.round(rowCx - coreHw)), cx1 = Math.min(W - 1, Math.round(rowCx + coreHw));
+        for (let x = cx0; x <= cx1; x++) this._p(x, y, body.hi);
+        // Lengüetas horizontales nítidas que sobresalen a los lados
+        const bandIdx = Math.floor(dRow / bandThick);
+        if (bandIdx % 3 === 0 && u < 0.78) {
+          const side = bandIdx % 2 === 0 ? 1 : -1;
+          const tabLen = Math.max(2, Math.round((3.0 + 4.5 * (1.0 - u)) * S));
+          const tabGap = Math.max(1, Math.round(1.5 * S));
+          const tx0 = Math.round(rowCx + side * (halfW + tabGap));
+          const ta = Math.max(0, side > 0 ? tx0 : tx0 - tabLen);
+          const tb = Math.min(W, side > 0 ? tx0 + tabLen : tx0);
+          for (let x = ta; x < tb; x++) this._p(x, y, body.mid);
+        }
+      }
+    }
+
+    // 5. Pequeños trazos horizontales limpios de 1 px sobre el agua
+    for (const rp of this.ripples) {
+      const dRow = rp.y - HOR;
+      if (dRow < 2 || dRow >= hWater - 2) continue;
+      const st = Math.sin(t * rp.speed + rp.phase);
+      if (st < 0.34) continue;
+      const col = (rp.bright && st > 0.75 && cond.rain < 0.25 && cond.cloud < 0.75) ? pal.water_light : pal.ripple;
+      for (let x = rp.x; x < Math.min(W, rp.x + rp.len); x++) this._p(x, rp.y, col);
+    }
+  }
+
+  // ------------------------------------------- lake props: dock & rowboat
+  _drawLakeProps() {
+    const { pal } = this.cur;
+    const HOR = this.HOR, S = this.S, W = this.W;
+    // 1. Viga oscura del muelle y pilotes verticales con reflejo partido
+    this._rect(this.px(112), HOR, this.px(131), HOR, pal.dock_dark);
+    const pilingH = Math.max(2, this.px(2.5));
+    for (const pRef of [113, 117, 121, 125, 129]) {
+      const pX = this.px(pRef);
+      this._rect(pX, HOR, pX, HOR + pilingH, pal.dock_dark);
+      if (HOR + pilingH + 2 < this.WB) this._p(pX, HOR + pilingH + 2, pal.dock_dark);
+    }
+    // Labio oscuro de orilla bajo la arboleda derecha
+    this._rect(this.px(158), HOR, W - 1, HOR + Math.max(1, this.px(1)), pal.tree_dark);
+    // 2. Bote único actor (amarrado, cruzando o pescando en el centro)
+    this._drawBoatActor();
+  }
+
+  _rippleRing(sx, sy, prog, ringHi, ringLo, dashed = true) {
+    const HOR = this.HOR, WB = this.WB, S = this.S, W = this.W;
+    if (!(sy > HOR && sy < WB) || prog <= 0 || prog > 1) return;
+    const depScale = (0.55 + 0.78 * ((sy - HOR) / Math.max(1, WB - HOR))) * S;
+    const rx = Math.max(1, Math.round((1.0 + 6.2 * prog) * depScale));
+    const ry = Math.max(1, Math.round((0.45 + 1.7 * prog) * depScale));
+    const col = prog < 0.34 ? ringHi : ringLo;
+    const steps = Math.max(10, rx * 4);
+    for (let k = 0; k < steps; k++) {
+      if (dashed && prog > 0.38 && (k & 1)) continue;
+      const ang = (2 * Math.PI * k) / steps;
+      const pxR = sx + Math.round(Math.cos(ang) * rx);
+      const pyR = sy + Math.round(Math.sin(ang) * ry);
+      if (pxR >= 0 && pxR < W && pyR > HOR && pyR < Math.min(WB, this.terrain.waterLimitY[pxR])) {
+        this._p(pxR, pyR, col);
+      }
+    }
+  }
+
+  _boatEase(u) {
+    u = clamp(u, 0, 1);
+    return u * u * (3 - 2 * u);
+  }
+
+  // Plan determinista del bote (mismo ciclo que el escritorio: 330 s, 150 s de viaje)
+  _boatPlan(t) {
+    const { cond, now } = this.cur;
+    if (!(cond.rain < 0.60 && !cond.thunder && cond.snow < 0.38 && cond.fog < 0.65)) return null;
+    const pp = pseudoParts(now);
+    const dateKey = `${pp.year}-${String(pp.month).padStart(2, "0")}-${String(pp.day).padStart(2, "0")}`;
+    const win = cycleWindow("boat_voyage", t, 330.0, 150.0, 0.84, dateKey);
+    if (win.p === null) return null;
+    const S = this.S, W = this.W, HOR = this.HOR;
+    const rng = win.rng;
+    const cyc = win.cycle;
+    const modeRoll = rng();
+    const targetX = (92.0 + rng() * 20.0) * S;   // 92..112 lógico
+    const targetY = HOR + (22.0 + rng() * 3.0) * S; // 118..121 lógico
+    const bobPhase = rng() * Math.PI * 2;
+    const fishing = modeRoll < 0.68;
+    if (!fishing) {
+      const direction = cyc % 2 === 0 ? 1 : -1;
+      const margin = 18 * S;
+      const bx = direction > 0 ? -margin + (W + 2 * margin) * win.p : W + margin - (W + 2 * margin) * win.p;
+      const by = HOR + (11.0 + Math.sin(t * 1.5 + cyc * 0.7) * 0.8) * S;
+      return {
+        mode: "crossing", x: bx, y: by, facing: direction,
+        rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55, wakeDir: direction,
+      };
+    }
+    const homeX = 104.5 * S, homeY = HOR + 3.0 * S;
+    const f0 = 0.09, f1 = 0.91;
+    const facing = targetX >= homeX ? 1 : -1;
+    if (win.p < f0) {
+      const u = this._boatEase(win.p / f0);
+      return {
+        mode: "fishing", stage: "out", facing,
+        x: homeX + (targetX - homeX) * u,
+        y: homeY + (targetY - homeY) * u + Math.sin(t * 2.4 + bobPhase) * 0.5 * S,
+        rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55, wakeDir: facing,
+      };
+    }
+    if (win.p < f1) {
+      const ft = win.p * 150.0 - f0 * 150.0;
+      const bp = (ft + 1.2) % 7.5;
+      const bite = bp < 1.5 ? Math.sin((Math.PI * bp) / 1.5) : 0;
+      return {
+        mode: "fishing", stage: "fish", facing,
+        x: targetX, y: targetY + Math.sin(t * 1.35 + bobPhase) * 0.55 * S,
+        rower: true, rowing: false, oarAng: 0, wakeDir: 0,
+        bite: Math.max(0, bite),
+        anchoring: ft >= 0 && ft < 2.0, anchorProg: ft / 2.0, ft,
+      };
+    }
+    const u = this._boatEase((win.p - f1) / (1.0 - f1));
+    return {
+      mode: "fishing", stage: "back", facing: -facing,
+      x: targetX + (homeX - targetX) * u,
+      y: targetY + (homeY - targetY) * u + Math.sin(t * 2.4 + bobPhase) * 0.5 * S,
+      rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55, wakeDir: -facing,
+    };
+  }
+
+  _drawPerson(cx, baseY, col, standing) {
+    const S = this.S;
+    const hw = Math.max(0, Math.round(0.6 * S));
+    const headH = Math.max(1, Math.round(1.6 * S));
+    if (standing) {
+      const legH = Math.max(2, Math.round(2.4 * S));
+      const torsoH = Math.max(3, Math.round(4.2 * S));
+      this._rect(cx - hw, baseY - legH, cx - hw, baseY - 1, col);
+      this._rect(cx + Math.max(1, hw), baseY - legH, cx + Math.max(1, hw), baseY - 1, col);
+      const tBot = baseY - legH - 1;
+      const tTop = tBot - torsoH + 1;
+      this._rect(cx - hw, tTop, cx + Math.max(1, hw), tBot, col);
+      const hBot = tTop - 1;
+      const hTop = hBot - headH + 1;
+      this._rect(cx - hw, hTop, cx + Math.max(1, hw), hBot, col);
+      this._rect(cx - hw - 1, hTop, cx + Math.max(1, hw) + 1, hTop, col);
+    } else {
+      const torsoH = Math.max(3, Math.round(4.0 * S));
+      const tBot = baseY - 1;
+      const tTop = tBot - torsoH + 1;
+      this._rect(cx - hw, tTop, cx + Math.max(1, hw), tBot, col);
+      const hBot = tTop - 1;
+      const hTop = hBot - headH + 1;
+      this._rect(cx - hw, hTop, cx + Math.max(1, hw), hBot, col);
+      this._rect(cx - hw - 1, hTop, cx + Math.max(1, hw) + 1, hTop, col);
+    }
+  }
+
+  _drawRowboat(bx, by, facing = 1, rower = false, rowing = false, oarAng = 0, wakeDir = 0, lantern = 0) {
+    const { pal } = this.cur;
+    const S = this.S, W = this.W, HOR = this.HOR, WB = this.WB, T = this.terrain;
+    const bxi = Math.round(bx), byi = Math.round(by);
+    const hullHi = pal.boat_light, hullDk = pal.boat_dark;
+    const reflDk = lin2(pal.band, 0.65, hullDk, 0.35);
+    const hwTop = Math.max(5, Math.round(5.6 * S));
+    const hwBot = Math.max(4, Math.round(4.4 * S));
+    const hullH = Math.max(1, Math.round(1.6 * S));
+    // Borda iluminada + proa/popa + casco sombreado
+    this._rect(bxi - hwTop, byi, bxi + hwTop, byi, hullHi);
+    this._p(bxi - hwTop - 1, byi - 1, hullHi);
+    this._p(bxi + hwTop + 1, byi - 1, hullHi);
+    this._rect(bxi - hwBot, byi + 1, bxi + hwBot, byi + hullH, hullDk);
+    this._p(bxi - 1, byi - 1, hullDk);
+    // Reflejo horizontal partido bajo la quilla
+    for (const [idxR, dyOff, wFac] of [[0, 2, 0.80], [1, 4, 0.55], [2, 6, 0.32]]) {
+      const ry = byi + hullH + Math.max(1, Math.round(dyOff * 0.65 * S));
+      const rw = Math.max(1, Math.round(hwBot * wFac));
+      if (bxi >= 0 && bxi < W && ry > HOR && ry < Math.min(WB, T.waterLimitY[bxi])) {
+        this._rect(bxi - rw, ry, bxi + rw, ry, idxR === 0 ? reflDk : pal.water_near);
+      }
+    }
+    // Trazos finos de agua en proa y popa
+    for (const sideS of [-1, 1]) {
+      const rxW = bxi + sideS * (hwTop + 2);
+      if (rxW >= 0 && rxW < W && byi + 1 < WB) this._p(rxW, byi + 1, pal.ripple);
+    }
+    // Estela direccional limpia
+    if (wakeDir !== 0) {
+      const nWake = Math.max(10, Math.round(13 * S));
+      for (let st = 1; st < nWake; st++) {
+        if (st % 3 === 2) continue;
+        const wx = bxi - wakeDir * (hwTop + 2 + st);
+        const wy = byi + 1 + (Math.floor(st / 3) % 2);
+        if (wx >= 0 && wx < W && wy > HOR && wy < Math.min(WB, T.waterLimitY[wx])) this._p(wx, wy, pal.ripple);
+      }
+    }
+    if (rower) {
+      const rcol = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
+      this._drawPerson(bxi, byi, rcol, false);
+      if (rowing) {
+        const ox = Math.round(bxi + (facing * 2.0 + Math.cos(oarAng) * 5.0) * S);
+        const oy = Math.round(byi + (-2.0 + Math.sin(oarAng) * 2.0) * S);
+        const oy2 = oy + Math.max(1, Math.round(2 * S));
+        this._line(bxi, byi - Math.max(2, Math.round(3 * S)), ox, oy2, hullDk);
+        this._p(ox, oy2, hullHi);
+      }
+    }
+    if (lantern > 0.05) {
+      const lx = bxi + facing * hwTop;
+      const ly = byi - Math.max(2, Math.round(2 * S));
+      const lamp = pal.house_window_lit;
+      const big = S >= 1.5 ? 1 : 0;
+      this._rect(lx, ly, lx + big, ly + big, lamp);
+      const rad = Math.max(3, Math.round(4.0 * S));
+      for (let dy = -rad; dy <= rad; dy++) {
+        for (let dx = -rad; dx <= rad; dx++) {
+          const d2 = dx * dx + dy * dy;
+          if (d2 > 1 && d2 <= rad * rad) {
+            const pyL = ly + dy, pxL = lx + dx;
+            if (pxL >= 0 && pxL < W && pyL >= 0 && pyL < WB) {
+              if ((1.0 - d2 / (rad * rad + 1)) * 0.55 > bayerAt(pxL, pyL)) {
+                const o = (pyL * W + pxL) * 3;
+                this.buf[o] = this.buf[o] * 0.55 + lamp[0] * 0.45;
+                this.buf[o + 1] = this.buf[o + 1] * 0.55 + lamp[1] * 0.45;
+                this.buf[o + 2] = this.buf[o + 2] * 0.55 + lamp[2] * 0.45;
+              }
             }
           }
         }
+      }
+    }
+  }
+
+  _drawBoatActor() {
+    const { pal, sun, t, now } = this.cur;
+    const S = this.S, HOR = this.HOR;
+    const plan = this._boatPlan(t);
+    const hour = pseudoParts(now).hour;
+    const lantern = (!sun || sun.elev < 0.16 || hour >= 19 || hour <= 6) ? 1 : 0;
+    if (!plan) {
+      const bx = (104.5 + Math.sin(t * 0.45) * 0.8) * S;
+      const by = HOR + (3.0 + Math.sin(t * 1.15 + 0.6) * 0.35) * S;
+      this._drawRowboat(bx, by, 1, false, false, 0, 0, 0);
+      const bxi = Math.round(bx), byi = Math.round(by);
+      const hwTop = Math.max(5, Math.round(5.6 * S));
+      const rope = lin2(pal.dock_dark, 0.75, pal.band, 0.25);
+      this._line(bxi + hwTop + 1, byi - 1, this.px(113), HOR, rope);
+      return;
+    }
+    const { x: bx, y: by, facing } = plan;
+    this._drawRowboat(bx, by, facing, plan.rower, plan.rowing, plan.oarAng || 0, plan.wakeDir || 0, lantern);
+    if (plan.mode !== "fishing" || plan.stage !== "fish") return;
+    const bxi = Math.round(bx), byi = Math.round(by);
+    const ringHi = lin2(pal.water_light, 0.80, pal.ripple, 0.20);
+    const ringLo = pal.ripple;
+    if (plan.anchoring) {
+      const ap = clamp(plan.anchorProg, 0.05, 0.95);
+      this._rippleRing(bxi, byi + Math.max(2, Math.round(3 * S)), ap, ringHi, ringLo);
+    }
+    const bite = plan.bite || 0;
+    const tipX = bxi + Math.round(facing * 12 * S);
+    const tipY = byi - Math.round(8 * S);
+    this._line(bxi + facing, byi - Math.round(4 * S), tipX, tipY, pal.boat_dark);
+    const bobX = tipX + Math.round(Math.sin(t * 1.3) * 0.6 * S);
+    const bobY = byi + Math.round((4 + bite * 1.4) * S);
+    const lineC = lin2(pal.house_trim, 0.55, pal.band, 0.45);
+    this._line(tipX, tipY, bobX, bobY - 1, lineC);
+    this._p(bobX, bobY, pal.house_window_lit);
+    this._p(bobX, bobY + 1, [235, 96, 84]);
+    if (bite > 0.18) {
+      this._rippleRing(bobX, bobY + 2, Math.min(0.9, bite * 0.9), ringHi, ringLo);
+      if (bite > 0.78) {
+        const fc = lin2(pal.cloud_top, 0.55, pal.boat_light, 0.45);
+        for (const [dx, dy] of [[-2, -2], [-1, -3], [0, -2]]) this._p(bobX + dx, bobY + dy, fc);
       }
     }
   }
 
   // -------------------------------------------------------------- foreground
   _drawForeground() {
-    const { pal, cond, t, nightW } = this.cur;
-    const W = this.W, H = this.H, S = this.S;
-    const dark = pal.band;
-    const damp = mix(pal.water_near, dark, 0.5);
-    // Banco inferior con montículos en las esquinas
-    const fgTop = (x) => 392 - 30 * S * Math.exp(-(((x - 6 * S) / (26 * S)) ** 2)) - 30 * S * Math.exp(-(((x - (W - 8 * S)) / (26 * S)) ** 2)) + Math.sin(x / S * 0.45 + 0.6) * 1.2 * S;
-    for (let x = 0; x < W; x++) {
-      const y0 = Math.round(fgTop(x));
-      this._rect(x, y0, x, H - 1, dark);
-      this._rect(x, y0, x, y0 + Math.max(1, Math.round(1.4 * S)), mix(pal.tree_dark, dark, 0.3));
-    }
-    // Promontorio izquierdo (bulto que emerge del banco)
-    for (let x = 0; x < Math.round(78 * S); x++) {
-      const y1 = Math.round(fgTop(x));
-      const bump = Math.round(30 * S * Math.exp(-(((x - 4 * S) / (22 * S)) ** 2)));
-      const y0 = y1 - bump;
-      if (bump <= 0) continue;
-      this._rect(x, y0, x, y1, damp);
-      this._rect(x, y0, x, y0 + Math.max(1, Math.round(1.6 * S)), mix(pal.tree_dark, dark, 0.35));
-    }
-    // Juncos y totoras (balanceo por viento)
-    const windE = 0.45 + 1.75 * cond.wind;
-    const reeds = 34;
-    for (let i = 0; i < reeds; i++) {
-      const side = i % 2 === 0 ? 0 : 1;
-      const rx = side === 0 ? (18 + (i * 7.3) % 46) * S : W - (18 + (i * 5.9) % 48) * S;
-      if (rx < 2 || rx >= W - 2) continue;
-      const baseY = Math.round(fgTop(rx)) + 2;
-      const hReed = (7 + ((i * 13) % 9)) * S;
-      const sway = Math.sin(t * 1.55 + i * 0.7) * (1.2 * windE) * S;
-      const col = i % 3 === 0 ? mix(pal.tree_dark, pal.tree_mid, 0.5) : pal.tree_dark;
-      this._line(rx, baseY, rx + sway, baseY - hReed, col);
-      if (i % 4 === 0) {
-        const tx = Math.round(rx + sway), ty = Math.round(baseY - hReed);
-        this._rect(tx - 1, ty, tx, ty + Math.round(2.2 * S), pal.house_trim);
+    const { pal, cond, sun, nightW, t } = this.cur;
+    const S = this.S, W = this.W, H = this.H, HOR = this.HOR, WB = this.WB, T = this.terrain;
+    const bandC = pal.band;
+
+    // 1. Promontorio costero izquierdo en 2 tonos limpios + motas de piedra/musgo
+    const promLit = lin2(bandC, 0.55, pal.mtn_shadow, 0.45);
+    const promMid = lin2(bandC, 0.76, pal.mtn_shadow, 0.24);
+    const promXMax = this.px(52);
+    for (let x = 0; x < promXMax; x++) {
+      const pt = T.promTop[x];
+      const ft = T.fgTop[x];
+      for (let y = pt; y < ft; y++) {
+        this._p(x, y, (y - pt) / S < 4.5 ? promLit : promMid);
       }
     }
-    // Luciérnagas de noche
-    if (nightW > 0.45 && cond.rain < 0.1 && cond.snow < 0.12 && cond.fog < 0.5) {
+    for (const [rxR, dyR] of [[8, 2.2], [15, 3.5], [22, 2.0], [29, 3.0], [12, 5.5], [20, 6.0]]) {
+      const pxM = this.px(rxR);
+      if (pxM >= W) continue;
+      const pyM = T.promTop[pxM] + Math.round(dyR * S);
+      if (pyM < T.fgTop[pxM]) this._rect(pxM, pyM, pxM + Math.max(1, Math.round(1.2 * S)), pyM, bandC);
+    }
+
+    // 2. Banco en silueta oscura limpia que se funde con la banda inferior
+    const bo = [bandC[0], bandC[1], bandC[2]];
+    for (let x = 0; x < W; x++) {
+      let o = (T.fgTop[x] * W + x) * 3;
+      for (let y = T.fgTop[x]; y < H; y++, o += W * 3) {
+        this.buf[o] = bo[0]; this.buf[o + 1] = bo[1]; this.buf[o + 2] = bo[2];
+      }
+    }
+
+    // 3. Palmas en silueta en los bordes
+    for (const pm of this.forePalms) this._drawPalm(pm, true, t, cond);
+
+    // 4. Briznas espaciadas y eneas finas
+    const windEff = 0.45 + 1.75 * cond.wind;
+    for (const r of this.reeds) {
+      const sway = Math.sin(t * 1.55 + r.phase) * r.amp * windEff * 0.75 * S;
+      const tx = Math.round(r.x + r.lean0 + sway);
+      const ty = Math.round(r.base - r.h);
+      this._line(r.x, r.base, tx, ty, bandC);
+    }
+    const spikeLen = Math.max(5, Math.round(5.5 * S));
+    const spikeOff = Math.max(2, Math.round(2.0 * S));
+    for (const ct of this.cattails) {
+      const bx = ct.x, by = ct.base, ch = ct.h;
+      const sway = Math.sin(t * 1.25 + ct.phase) * windEff * (0.9 * S + ch * 0.03);
+      const tipX = Math.round(bx + ct.lean0 + sway), tipY = by - ch;
+      this._line(bx, by, tipX, tipY, bandC);
+      const headTop = tipY + spikeOff;
+      const headBot = Math.min(WB - 1, headTop + spikeLen);
+      const spHw = S >= 1.4 ? 1 : 0;
+      for (let hy = headTop; hy <= headBot; hy++) {
+        const fracH = (by - hy) / Math.max(1, ch);
+        const hx = Math.round(bx + (tipX - bx) * fracH);
+        this._rect(hx - spHw, hy, hx + 1, hy, bandC);
+      }
+      const leafX = bx + Math.round((ct.lean0 >= 0 ? 3.2 * S : -3.2 * S) + sway * 0.5);
+      const leafY = by - Math.floor(ch * 0.58);
+      this._line(bx, by, leafX, leafY, bandC);
+    }
+
+    // 5. Aves diurnas (solo con sol)
+    if (sun && cond.rain < 0.08 && cond.snow < 0.08 && cond.fog < 0.6) {
+      const bCol = lin2(pal.mtn_shadow, 0.72, bandC, 0.28);
+      const wing = Math.max(2, Math.round(2.2 * S));
+      const span = W + 24 * S;
+      for (const b of this.birds) {
+        const x = (((b.x0 + b.dir * t * b.speed) % span) + span) % span - 12 * S;
+        if (!(wing + 1 <= x && x < W - wing - 1)) continue;
+        const y = b.y + Math.sin(t * 0.75 + b.phase) * 2.2 * S;
+        const xi = Math.round(x), yi = Math.round(y);
+        const flap = Math.sin(t * 7.2 + b.phase);
+        this._p(xi, yi, bCol);
+        const dyTip = flap > 0.2 ? -1 : (flap < -0.25 ? 1 : 0);
+        for (let st = 1; st <= wing; st++) {
+          const wy = yi - ((flap > -0.25 && st < wing) ? 1 : 0) + (st === wing ? dyTip : 0);
+          this._p(xi - st, wy, bCol);
+          this._p(xi + st, wy, bCol);
+        }
+      }
+    }
+
+    // 6. Luciérnagas nocturnas entre los juncos (núcleo nítido + cruz tenue)
+    if (nightW > 0.45 && cond.rain < 0.08 && cond.snow < 0.08 && cond.fog < 0.40) {
+      const ffCore = [255, 246, 138], ffWarm = [150, 185, 78];
       for (const f of this.fireflies) {
-        if (Math.sin(t * f.speed * 1.7 + f.phase) < 0.15) continue;
-        const fx = Math.round(f.x * S + Math.sin(t * 0.31 * f.speed + f.phase) * 8 * S);
-        const fy = Math.round(f.y + Math.cos(t * 0.43 * f.speed + f.phase * 1.7) * 5 * S);
-        this._p(fx, fy, pal.house_window_lit);
-        this._p(fx + 1, fy, mix(pal.house_window_lit, pal.tree_dark, 0.5));
+        const raw = 0.5 + 0.5 * Math.sin(t * f.speed + f.phase);
+        if (raw < 0.36) continue;
+        const pulse = (raw - 0.36) / 0.64;
+        const xi = Math.round(f.x + Math.sin(t * 0.55 + f.phase) * 3.2 * S);
+        const yi = Math.round(f.y + Math.cos(t * 0.42 + f.phase * 1.6) * 2.2 * S);
+        if (!(xi >= 2 && xi < W - 2 && yi > HOR && yi < WB - 2)) continue;
+        if (pulse > 0.48) {
+          for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const o = ((yi + dy) * W + (xi + dx)) * 3;
+            this.buf[o] = this.buf[o] * 0.55 + ffWarm[0] * 0.45;
+            this.buf[o + 1] = this.buf[o + 1] * 0.55 + ffWarm[1] * 0.45;
+            this.buf[o + 2] = this.buf[o + 2] * 0.55 + ffWarm[2] * 0.45;
+          }
+          this._p(xi, yi, ffCore);
+          if (S >= 1.6 && pulse > 0.78) this._p(xi + 1, yi, ffWarm);
+        } else {
+          this._p(xi, yi, ffWarm);
+        }
       }
     }
   }
@@ -1304,78 +2121,150 @@ export class SceneRenderer {
   // -------------------------------------------------------------- weather
   _drawFog() {
     const { pal, cond, t } = this.cur;
-    const W = this.W, H = this.H, HOR = this.HOR;
-    const fogC = pal.fog;
-    const tone = mix(fogC, pal.sky_hor, 0.18);
-    for (let y = 0; y < H * 0.82; y++) {
-      const yy = y / this.S;
-      const b1 = Math.exp(-(((yy - 96) / 13) ** 2)) * (0.6 + 0.26 * Math.sin(t * 0.3));
-      const b2 = Math.exp(-(((yy - 146) / 12) ** 2)) * (0.52 + 0.3 * Math.sin(t * 0.24 + 2.1)) * 0.72;
-      const density = clamp01((b1 + b2) * cond.fog * 0.74) * 0.8;
-      if (density <= 0.01) continue;
+    const W = this.W, WB = this.WB, S = this.S, HOR = this.HOR;
+    const tone = lin2(pal.fog, 0.82, pal.sky_hor, 0.18);
+    const rowB1 = new Float32Array(WB), rowB2 = new Float32Array(WB);
+    for (let y = 0; y < WB; y++) {
+      const yy = 96 + (y - HOR) / S; // y lógica equivalente (horizonte = 96)
+      rowB1[y] = Math.exp(-(((yy - 94) / 13) ** 2));
+      rowB2[y] = Math.exp(-(((yy - 114) / 10) ** 2)) * 0.72;
+    }
+    const wisp1 = new Float32Array(W), wisp2 = new Float32Array(W);
+    for (let x = 0; x < W; x++) {
+      const xr = (x + 0.5) / S;
+      wisp1[x] = 0.60 + 0.26 * Math.sin(xr * 0.040 - t * 0.30) + 0.12 * Math.cos(xr * 0.09 + t * 0.18);
+      wisp2[x] = 0.52 + 0.30 * Math.sin(xr * 0.055 + t * 0.24 + 2.1);
+    }
+    for (let y = 0; y < WB; y++) {
+      const b1 = rowB1[y], b2 = rowB2[y];
+      if (b1 < 0.01 && b2 < 0.01) continue;
       for (let x = 0; x < W; x++) {
-        const und = 0.5 + 0.5 * Math.sin(x / this.S * 0.04 + t * 0.2 + yy * 0.05);
-        const q = Math.floor(clamp01(density * (0.55 + 0.45 * und)) * 4 + 0.5) / 4;
+        const density = clamp((b1 * wisp1[x] + b2 * wisp2[x]) * cond.fog * 0.74, 0, 0.80);
+        if (density <= 0.01) continue;
+        const q = Math.floor(density * 8) / 8;
         if (q > bayerAt(x, y)) this._p(x, y, tone);
       }
     }
   }
 
-  _drawWeatherSky() {
-    // Lluvia/nieve se dibujan al final (sobre el paisaje) en _drawWeatherParticles
+  // Humo de chimenea condicionado + ondas elípticas de lluvia en el lago
+  _drawSurfaceWeather() {
+    const { pal, cond, t, env } = this.cur;
+    const W = this.W, HOR = this.HOR, S = this.S, T = this.terrain;
+    // 1. Humo de chimenea (frío, tarde/noche, lluvia, nieve o muy nublado)
+    const hour = pseudoParts(this.cur.now).hour;
+    const temp = env.temp;
+    const heating = temp <= 24.5 || hour >= 18 || hour <= 7 || cond.snow > 0.08 || cond.rain > 0.25 || cond.cloud > 0.78;
+    if (heating && cond.rain < 0.65 && this.cabinSmoke) {
+      const smHi = lin2(pal.cloud_top, 0.82, pal.sky_hor, 0.18);
+      const smLo = lin2(pal.cloud_mid, 0.72, pal.sky_low, 0.28);
+      const driftX = (6.0 + 11.5 * cond.wind) * S;
+      const cx0 = this.cabinSmoke.x;
+      const cy0 = this.cabinSmoke.y;
+      for (let i = 0; i < 8; i++) {
+        const ph = (t * 0.16 + i / 8.0) % 1.0;
+        const px = Math.round(cx0 + ph * driftX + Math.sin(ph * 5.5 + t * 1.1) * 1.4 * S);
+        const py = Math.round(cy0 - ph * 22.0 * S);
+        if (py < 2 || px >= W - 3) continue;
+        if (ph < 0.28) this._rect(px, py, px + 1, py + 1, smHi);
+        else if (ph < 0.62) {
+          this._rect(px, py, px + 1, py, smHi);
+          this._p(px + 1, py - 1, smLo);
+          this._p(px - 1, py - 1, smLo);
+        } else if (i % 2 === 0) this._p(px, py, smLo);
+      }
+    }
+    // 2. Ondas elípticas limpias de lluvia en el lago (aparecen progresivamente)
+    if (cond.rain > 0.04 && cond.snow < 0.3) {
+      const ringHi = lin2(pal.water_light, 0.78, pal.ripple, 0.22);
+      const ringLo = pal.ripple;
+      const splashK = clamp((cond.rain - 0.04) / 0.55, 0, 1);
+      const limit = Math.floor(this.splashes.length * splashK);
+      for (let i = 0; i < limit; i++) {
+        const sp = this.splashes[i];
+        if (sp.y >= T.fgTop[sp.x] - 2) continue;
+        const ph = ((t + sp.phase) % sp.period) / sp.period;
+        if (ph > 0.58) continue;
+        const prog = ph / 0.58;
+        this._rippleRing(sp.x, sp.y, prog, ringHi, ringLo);
+        if (prog < 0.16) this._p(sp.x, sp.y - 1, ringHi);
+      }
+    }
   }
 
   _drawWeatherParticles() {
     const { pal, cond, t } = this.cur;
-    const W = this.W, H = this.H, S = this.S;
-    // Lluvia
+    const W = this.W, WB = this.WB, S = this.S, HOR = this.HOR, H = this.H;
+    this._drawSurfaceWeather();
+
+    // 1. Lluvia: trazos nítidos de 2 tonos, densidad continua desde 0
     if (cond.rain > 0.01) {
       const count = Math.floor(this.rainDrops.length * Math.min(1, cond.rain * 1.15));
-      const hi = mix(pal.cloud_top, [220, 236, 245], 0.35);
-      const lo = mix(pal.ripple || pal.cloud_shadow, pal.sky_low, 0.28);
-      const wrapW = W + 30 * S, wrapH = H + 20 * S;
+      const rHi = lin2(pal.cloud_top, 0.65, [220, 236, 245], 0.35);
+      const rLo = lin2(pal.ripple || pal.cloud_shadow, 0.72, pal.sky_low, 0.28);
+      const wrapW = W + 30 * S, wrapH = WB + 20 * S;
       for (let i = 0; i < count; i++) {
         const d = this.rainDrops[i];
-        const xh = ((d.x - t * d.speed * (d.slant + 0.1)) % wrapW + wrapW) % wrapW - 15 * S;
-        const yh = ((d.y + t * d.speed) % wrapH + wrapH) % wrapH - 10 * S;
-        const col = d.bright ? hi : lo;
-        for (let k = 0; k < d.len; k++) {
-          const px = Math.round(xh + k * (d.slant + 0.1));
-          const py = Math.round(yh - k);
-          if (px >= 0 && px < W && py >= 0 && py < H) this._p(px, py, k < 2 ? col : lo);
-        }
-      }
-      // Salpicaduras en el lago
-      if (cond.rain > 0.15) {
-        const n = Math.floor(10 * Math.min(1, cond.rain));
-        for (let i = 0; i < n; i++) {
-          const ph = ((t * 0.9 + i * 0.37) % 1);
-          const sx = Math.round((i * 53 + 20) % (W - 20) + 10);
-          const sy = Math.round(HORIZON + 12 + ((i * 37) % (WATER_BOTTOM - HORIZON - 18)));
-          const rad = 1 + Math.round(ph * 3 * S);
-          const a = 1 - ph;
-          const c = a > 0.4 ? mix(pal.water_light, pal.ripple, 0.3) : pal.ripple;
-          this._p(sx - rad, sy, c); this._p(sx + rad, sy, c);
-          if (rad > 1) { this._p(sx, sy - 1, c); this._p(sx, sy + 1, c); }
+        const slantI = d.slant + 0.10;
+        const xHead = ((d.x - t * d.speed * slantI) % wrapW + wrapW) % wrapW - 15 * S;
+        const yHead = ((d.y + t * d.speed) % wrapH + wrapH) % wrapH - 10 * S;
+        const colHead = d.bright ? rHi : rLo;
+        const half = (d.steps >> 1) + 1;
+        for (let st = 0; st < d.steps; st++) {
+          const px = Math.round(xHead + st * slantI);
+          const py = Math.round(yHead - st);
+          if (px >= 0 && px < W && py >= 0 && py < WB) this._p(px, py, st < half ? colHead : rLo);
         }
       }
     }
-    // Nieve
+
+    // 2. Nieve: copos nítidos
     if (cond.snow > 0.01) {
       const count = Math.floor(this.snowFlakes.length * Math.min(1, cond.snow * 1.25));
-      const hi = [248, 252, 255];
-      const lo = mix(pal.cloud_top, hi, 0.3);
+      const snHi = [248, 252, 255];
+      const snLo = lin2(pal.cloud_top, 0.70, snHi, 0.30);
       for (let i = 0; i < count; i++) {
         const f = this.snowFlakes[i];
-        const yi = Math.round(((f.y + t * f.speed) % (H + 8) + (H + 8)) % (H + 8) - 4);
+        const yi = Math.round(((f.y + t * f.speed) % (WB + 8) + (WB + 8)) % (WB + 8) - 4);
         const xi = Math.round((((f.x + Math.sin(t * f.freq + f.phase) * f.sway + t * f.drift) % W) + W) % W);
+        if (!(xi >= 0 && xi < W && yi >= 0 && yi < WB)) continue;
         if (f.big) {
-          this._p(xi, yi, hi);
-          this._p(xi + 1, yi, lo); this._p(xi - 1, yi, lo); this._p(xi, yi + 1, lo);
-        } else this._p(xi, yi, lo);
+          this._p(xi, yi, snHi);
+          this._p(xi + 1, yi, snLo); this._p(xi - 1, yi, snLo); this._p(xi, yi + 1, snLo);
+        } else {
+          this._p(xi, yi, snLo);
+        }
       }
     }
-    // Relámpago (tormenta): flash determinista
+
+    // 2b. Granizo en tormentas fuertes
+    if (cond.thunder && cond.rain > 0.55) {
+      const hailCol = [242, 248, 255];
+      const hailK = clamp((cond.rain - 0.55) / 0.35, 0, 1);
+      const nHail = Math.round(28 * S * hailK);
+      const wrapW2 = W + 20, wrapH2 = WB + 20;
+      for (let i = 0; i < nHail; i++) {
+        const sp = (155 + (i * 31) % 70) * S;
+        const xHead = ((((i * 53.3 * S) % wrapW2) - t * sp * 0.16) % wrapW2 + wrapW2) % wrapW2 - 10;
+        const yHead = ((((i * 29.1 * S) % wrapH2) + t * sp) % wrapH2 + wrapH2) % wrapH2 - 10;
+        const xi = Math.round(xHead), yi = Math.round(yHead);
+        if (xi >= 0 && xi < W && yi >= 0 && yi < WB) {
+          this._p(xi, yi, hailCol);
+          if (xi + 1 < W && yi + 1 < WB) this._p(xi + 1, yi, mul(hailCol, 0.8));
+        }
+      }
+      for (let i = 0; i < 10; i++) {
+        const ph = (t * 1.4 + i * 0.37) % 1.0;
+        if (ph > 0.45) continue;
+        const bx = Math.floor((i * 43 * S + 17) % (W - 20) + 10);
+        const byWater = HOR + Math.round((8 + (i * 7) % 26) * S);
+        const hop = Math.sin((Math.PI * ph) / 0.45) * (3.5 * S);
+        const yi = Math.round(byWater - hop);
+        if (bx >= 0 && bx < W && HOR < yi && yi < WB) this._p(bx, yi, hailCol);
+      }
+    }
+
+    // 3. Relámpago (tormenta): flash determinista + rayo
     if (cond.thunder) {
       const slot = Math.floor(t / 1.35);
       const r = rand01(slot * 7919 + 13);
@@ -1384,23 +2273,24 @@ export class SceneRenderer {
         const k = 1 - local / 0.16;
         const boltX = Math.round(W * (0.2 + rand01(slot * 31) * 0.6));
         let bx = boltX, by = 10;
-        while (by < HORIZON - 30) {
+        while (by < HOR - 30) {
           const ny = by + Math.round(8 + rand01(slot + by) * 10);
           const nx = bx + Math.round((rand01(slot * 3 + by) - 0.5) * 28);
           this._line(bx, by, nx, ny, [255, 252, 235]);
-          // resplandor
-          for (let d = 1; d <= 2; d++) { this._p(nx + d, ny, [220, 228, 240]); this._p(nx - d, ny, [200, 214, 232]); }
+          for (let d = 1; d <= 2; d++) {
+            this._p(nx + d, ny, [220, 228, 240]);
+            this._p(nx - d, ny, [200, 214, 232]);
+          }
           bx = nx; by = ny;
         }
-        // iluminar cielo brevemente
         const addC = [46 * k, 54 * k, 68 * k];
-        const lim = Math.round(HORIZON * 0.7);
-        for (let y = 0; y < lim; y++) {
+        for (let y = 0; y < WB; y++) {
+          const fac = y < HOR ? 1 : 0.45 * (1 - (y - HOR) / (WB - HOR));
           for (let x = 0; x < W; x++) {
             const o = (y * W + x) * 3;
-            this.buf[o] = Math.min(255, this.buf[o] + addC[0]);
-            this.buf[o + 1] = Math.min(255, this.buf[o + 1] + addC[1]);
-            this.buf[o + 2] = Math.min(255, this.buf[o + 2] + addC[2]);
+            this.buf[o] = Math.min(255, this.buf[o] + addC[0] * fac);
+            this.buf[o + 1] = Math.min(255, this.buf[o + 1] + addC[1] * fac);
+            this.buf[o + 2] = Math.min(255, this.buf[o + 2] + addC[2] * fac);
           }
         }
       }
@@ -1410,7 +2300,7 @@ export class SceneRenderer {
   // ------------------------------------------------------- eventos ambientales
   _drawAmbient() {
     const { pal, cond, sun, nightW, t, now } = this.cur;
-    const W = this.W, HOR = this.HOR, H = this.H, S = this.S;
+    const W = this.W, HOR = this.HOR, S = this.S;
     const seg = Math.floor(t / 7.0);
     const local = (t % 7.0) / 7.0;
 
@@ -1419,7 +2309,7 @@ export class SceneRenderer {
       const r = rand01(seg * 977 + 5);
       if (r < 0.55 && local < 0.18) {
         const p = local / 0.18;
-        const x0 = 30 + rand01(seg * 131) * (W * 0.6), y0 = 20 + rand01(seg * 71) * 60;
+        const x0 = 30 + rand01(seg * 131) * (W * 0.6), y0 = 20 + rand01(seg * 71) * (HOR * 0.34);
         const dx = 26 + (rand01(seg * 53)) * 24, dy = 10 + rand01(seg * 37) * 10;
         const cx = x0 + dx * p, cy = y0 + dy * p;
         const bright = [255, 250, 232];
@@ -1437,14 +2327,14 @@ export class SceneRenderer {
         cond.cloud >= 0.18 && cond.cloud <= 0.82 && cond.rain < 0.05 && cond.fog < 0.28) {
       const rb = Math.max(0, Math.sin(t * 0.045 + 1.2)); // 0..1 lento
       if (rb > 0.15) {
-        const cx = W * 0.5, cy = HOR + 26 * S, rOut = 80 * S, bw = 1.8 * S;
+        const cx = W * 0.5, cy = HOR + 26 * S, rOut = 80 * S, bw = Math.max(1.5, 1.85 * S);
         const colors = [[255, 102, 92], [255, 166, 88], [255, 226, 118], [126, 214, 138], [98, 202, 236], [104, 148, 242], [168, 118, 224]];
         for (let y = Math.max(0, Math.floor(cy - rOut - 4)); y < HOR - 2; y++) {
           for (let x = 0; x < W; x++) {
             const dist = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
             const band = Math.floor((rOut - dist) / bw);
             if (band < 0 || band >= 7) continue;
-            if (rb * 0.62 > bayerAt(x, y) * 0.9 + 0.05) this._p(x, y, mix(this.cur.pal.sky_mid, colors[band], 0.62));
+            if (rb * 0.62 > bayerAt(x, y)) this._p(x, y, mix(pal.sky_mid, colors[band], 0.62));
           }
         }
       }
@@ -1463,7 +2353,7 @@ export class SceneRenderer {
         if (lt >= 1) continue;
         if (rand01(slot * 101 + s * 17) < 0.25) continue;
         const cx = W * (0.22 + rand01(slot * 57 + s) * 0.56);
-        const cy = 36 + rand01(slot * 91 + s * 3) * 70;
+        const cy = 26 + rand01(slot * 91 + s * 3) * (HOR * 0.42);
         const col = FW_COLORS[(slot + s) % FW_COLORS.length];
         const hi = col.map((v) => Math.min(255, v + 52));
         const fade = Math.pow(1 - lt, 1.05);
@@ -1484,15 +2374,3 @@ export class SceneRenderer {
     }
   }
 }
-
-// Ruido posicional determinista para el sombreado de copas
-function r01(a, x, y, bx, by) {
-  const s = Math.sin(a * 12.9898 + x * 78.233 + y * 37.719 + bx * 3.1 + by * 7.7) * 43758.5453;
-  return s - Math.floor(s);
-}
-
-// Helper circunflejo para la columna de reflejo
-function nyc(ty, h) {
-  return (ty + 0.5 - h / 2) / Math.max(1, h / 2);
-}
-

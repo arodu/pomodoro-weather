@@ -692,6 +692,25 @@ function bindGlobal() {
   window.addEventListener("online", () => { refreshWeather(); });
   window.addEventListener("offline", () => { els.offlineBadge.textContent = "Sin conexión"; els.offlineBadge.hidden = false; });
   els.dialog.addEventListener("click", (e) => { if (e.target === els.dialog) closeSettings(); });
+  let resizeTimer = null;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      fitRenderer();
+      if (weatherState) updateLabelsNow();
+    }, 180);
+  });
+}
+
+// Ajusta la altura lógica de la escena al alto real del contenedor para que el
+// encuadre (cielo / Los Morros / lago / primer plano) quepa sin recortes raros.
+function fitRenderer() {
+  const app = document.getElementById("app");
+  const w = app ? app.clientWidth : 0, h = app ? app.clientHeight : 0;
+  const aspect = w > 0 && h > 0 ? w / h : 240 / 520;
+  const logicalH = Math.max(420, Math.min(600, Math.round(240 / aspect)));
+  if (renderer && Math.abs(renderer.H - logicalH) <= 6) return;
+  renderer = new SceneRenderer(els.canvas, logicalH);
 }
 
 // ------------------------------------------------------------- frame loop
@@ -732,7 +751,7 @@ function registerSW() {
 
 function init() {
   timer = new PomodoroTimer(config);
-  renderer = new SceneRenderer(els.canvas);
+  fitRenderer();
   buildBars();
   applyTheme();
   initOnboarding();
