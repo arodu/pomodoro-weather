@@ -4,7 +4,7 @@ import {
   defaultConfig, sanitizeConfig, loadConfig, saveConfig, CONFIG_KEY, DEFAULT_LOCATION,
 } from "../js/config.js";
 import {
-  describeWeather, weatherConditions, cloudForCode, fallbackState, fetchForecast,
+  describeWeather, weatherConditions, effectiveCode, cloudForCode, fallbackState, fetchForecast,
   geocodeCity, reverseGeocode, buildRenderContext, haversineKm, shouldRelocate,
   parseCityIso, pseudoParts, cityNowPseudo, formatCityTime, formatCityDate,
   saveWeatherCache, loadWeatherCache,
@@ -119,9 +119,31 @@ test("condition mapping", () => {
   assert.equal(weatherConditions(95, 100, 0).thunder, true);
   assert.equal(weatherConditions(73, 90, 0).snow, 0.72);
   assert.equal(weatherConditions(45, 60, 0).fog, 1);
+  // Cloud cover is the real cloud_cover value (no forced minimums by code);
+  // cloudForCode is only the fallback when cloud cover is missing.
+  assert.ok(Math.abs(weatherConditions(51, 40, 0).cloud - 0.40) < 1e-9);
+  assert.ok(Math.abs(weatherConditions(51, 90, 0).cloud - 0.90) < 1e-9);
+  assert.ok(Math.abs(weatherConditions(1, 14, 12).cloud - 0.14) < 1e-9);
+  assert.equal(weatherConditions(1, 14, 12).rain, 0);
+  assert.equal(weatherConditions(3, null, 0).cloud, 0.95);
   assert.equal(cloudForCode(0), 5);
   assert.equal(cloudForCode(2), 55);
   assert.equal(cloudForCode(3), 95);
+});
+test("effective code drops trace drizzle to the real sky", () => {
+  assert.equal(effectiveCode(51, 0.03, 14, 15), 1); // real case 2026-12-27 11:30
+  assert.equal(effectiveCode(51, 0.03, 5, 15), 0);
+  assert.equal(effectiveCode(51, 0.03, 50, 15), 2);
+  assert.equal(effectiveCode(51, 0.03, 90, 15), 3);
+  assert.equal(effectiveCode(51, 0.5, 14, 15), 51); // 2 mm/h: real drizzle stays
+  assert.equal(effectiveCode(53, 0.2, 10, 60), 0);  // 0.2 mm/h trace
+  assert.equal(effectiveCode(53, 0.5, 10, 60), 53); // 0.5 mm/h drizzle stays
+  assert.equal(effectiveCode(61, 0.04, 30, 15), 1);
+  assert.equal(effectiveCode(63, 0, 10, 15), 63);   // moderate rain: keep
+  assert.equal(effectiveCode(45, 0, 60, 15), 45);
+  assert.equal(effectiveCode(3, 0, 95, 15), 3);
+  assert.equal(effectiveCode(0, 0, 0, 15), 0);
+  assert.equal(effectiveCode(null, 0, 0, 15), null);
 });
 test("city dates and times", () => {
   const ms = parseCityIso("2026-12-25T18:16");
@@ -146,7 +168,7 @@ test("offline fallback uses the city offset", () => {
 });
 
 console.log("render context");
-test("preview interpolates temperature and uses cloud cover from the code", () => {
+test("preview interpolates temperature and uses the hourly cloud cover", () => {
   const sunrise = Date.UTC(2026, 11, 25, 6, 43);
   const sunset = Date.UTC(2026, 11, 25, 18, 16);
   const st = {
@@ -155,18 +177,24 @@ test("preview interpolates temperature and uses cloud cover from the code", () =
     nextSunrise: sunrise + 86400000, nextSunset: sunset + 86400000,
     hourlyTemps: new Array(24).fill(20).map((_, h) => 20 + h * 0.5),
     hourlyCodes: new Array(24).fill(0).map((_, h) => (h === 17 ? 3 : 2)),
+    hourlyCloud: new Array(24).fill(40).map((_, h) => (h === 17 ? 95 : 40)),
     hourlyPrecipProb: new Array(24).fill(10).map((_, h) => (h === 17 ? 80 : 10)),
     hourlyWind: new Array(24).fill(8).map((_, h) => h * 2),
   };
   const preview = Date.UTC(2026, 11, 25, 17, 30);
   const ctx = buildRenderContext(st, preview, 0);
   assert.equal(ctx.code, 3);
-  assert.equal(ctx.cond.cloud, 1);
+  assert.equal(ctx.cloudPct, 95);
+  assert.equal(ctx.cond.cloud, 0.95);
   assert.equal(ctx.cond.precipProb, 0.8);
   assert.equal(ctx.windKmh, 34);
   assert.ok(Math.abs(ctx.temp - 28.75) < 1e-6);
   assert.equal(ctx.text, "Overcast");
   assert.equal(ctx.isPreview, true);
+  // Without hourly cloud cover (legacy state) it falls back to cloudForCode.
+  const legacy = { ...st, hourlyCloud: null };
+  const ctxLegacy = buildRenderContext(legacy, preview, 0);
+  assert.equal(ctxLegacy.cond.cloud, 0.95);
 });
 
 console.log("i18n");
@@ -345,6 +373,8 @@ const fixture = {
     temperature_2m: Array.from({ length: 72 }, (_, i) => 22 + (i % 24) * 0.5),
     weather_code: Array.from({ length: 72 }, (_, i) => (i % 24 === 17 ? 3 : 0)),
     precipitation_probability: Array.from({ length: 72 }, (_, i) => (i % 24)),
+    precipitation: Array.from({ length: 72 }, () => 0),
+    cloud_cover: Array.from({ length: 72 }, (_, i) => (i % 24 === 17 ? 95 : (i % 24) * 2)),
     wind_speed_10m: Array.from({ length: 72 }, (_, i) => 5 + (i % 24)),
   },
 };
@@ -366,17 +396,67 @@ await testAsync("fetchForecast parses current, hourly, wind and hourly wind", as
   assert.equal(st.utcOffsetSeconds, -14400);
   assert.equal(st.temp, 33.5);
   assert.equal(st.code, 1);
+  assert.equal(st.rawCode, 1);
+  assert.equal(st.cloudCover, 20);
   assert.equal(st.windSpeed, 12.4);
   assert.equal(st.hourlyTemps.length, 24);
   assert.equal(st.hourlyTemps[17], 30.5);
   assert.equal(st.hourlyCodes[17], 3);
+  assert.equal(st.hourlyCloud[17], 95);
   assert.equal(st.hourlyPrecipProb[17], 17);
   assert.equal(st.hourlyWind[17], 22);
   assert.equal(pseudoParts(st.sunset).hour, 18);
   const ctx = buildRenderContext(st, Date.UTC(2026, 11, 25, 17, 0));
   assert.equal(ctx.code, 3);
+  assert.equal(ctx.cloudPct, 95);
+  assert.equal(ctx.cond.cloud, 0.95);
   assert.equal(ctx.cond.precipProb, 0.17);
   assert.equal(ctx.windKmh, 22);
+});
+await testAsync("trace drizzle becomes the effective sky code for label, scene and cloud cover", async () => {
+  const trace = {
+    utc_offset_seconds: -14400,
+    timezone: "America/Caracas",
+    current: {
+      time: "2026-12-25T11:30", interval: 900, temperature_2m: 32.1, apparent_temperature: 32.7,
+      is_day: 1, precipitation: 0.03, weather_code: 51, cloud_cover: 14, wind_speed_10m: 17.6,
+    },
+    daily: fixture.daily,
+    hourly: {
+      time: fixture.hourly.time,
+      temperature_2m: fixture.hourly.temperature_2m,
+      weather_code: fixture.hourly.time.map((_, i) => ([12, 13, 16, 17].includes(i % 24) ? 51 : 0)),
+      precipitation_probability: fixture.hourly.precipitation_probability,
+      precipitation: fixture.hourly.time.map((_, i) => ({ 12: 0.1, 13: 0.2, 16: 0.1, 17: 1.2 }[i % 24] ?? 0)),
+      cloud_cover: fixture.hourly.time.map((_, i) => ({ 12: 9, 13: 8, 16: 19, 17: 90 }[i % 24] ?? 10)),
+      wind_speed_10m: fixture.hourly.wind_speed_10m,
+    },
+  };
+  const f = async () => ({ ok: true, json: async () => trace });
+  const st = await fetchForecast({ ...DEFAULT_LOCATION }, { fetchImpl: f });
+  assert.equal(st.rawCode, 51);
+  assert.equal(st.code, 1);
+  assert.equal(st.cloudCover, 14);
+  assert.equal(st.hourlyCodes[12], 0);  // 0.1 mm/h + 9% cloud
+  assert.equal(st.hourlyCodes[13], 0);  // 0.2 mm/h + 8% cloud
+  assert.equal(st.hourlyCodes[16], 1);  // 0.1 mm/h + 19% cloud
+  assert.equal(st.hourlyCodes[17], 51); // 1.2 mm/h: real drizzle stays
+  const live = buildRenderContext(st, null, Date.UTC(2026, 11, 25, 15, 30), "es");
+  assert.equal(live.code, 1);
+  assert.equal(live.text, "Mayormente despejado");
+  assert.equal(live.cond.rain, 0);
+  assert.ok(Math.abs(live.cond.cloud - 0.14) < 1e-9);
+  assert.equal(live.cloudPct, 14);
+  const pv = buildRenderContext(st, Date.UTC(2026, 11, 25, 17, 0));
+  assert.equal(pv.code, 51);
+  assert.equal(pv.cond.rain, 0.32);
+  assert.ok(Math.abs(pv.cond.cloud - 0.90) < 1e-9);
+  assert.equal(pv.cloudPct, 90);
+  const pv12 = buildRenderContext(st, Date.UTC(2026, 11, 25, 12, 0));
+  assert.equal(pv12.code, 0);
+  assert.equal(pv12.text, "Clear");
+  assert.equal(pv12.cond.cloud, 0.09);
+  assert.equal(pv12.cloudPct, 9);
 });
 await testAsync("geocodeCity / reverseGeocode", async () => {
   const list = await geocodeCity("Caracas", { fetchImpl: fakeFetch });
@@ -400,6 +480,19 @@ test("weather cache", () => {
   assert.equal(loadWeatherCache(other, storage, Date.now()), null);
   const old = loadWeatherCache(DEFAULT_LOCATION, storage, Date.now() + 7 * 3600 * 1000);
   assert.equal(old, null);
+  // Legacy cached states (no rawCode/hourlyCloud) are normalized on load.
+  const legacy = fallbackState(DEFAULT_LOCATION, -14400, "America/Caracas");
+  delete legacy.rawCode;
+  delete legacy.hourlyCloud;
+  legacy.fetchedOk = true; legacy.error = null;
+  legacy.code = 51; legacy.precipitation = 0.03; legacy.cloudCover = 14;
+  legacy.hourlyCodes = new Array(24).fill(51);
+  saveWeatherCache(legacy, DEFAULT_LOCATION, storage);
+  const gotLegacy = loadWeatherCache(DEFAULT_LOCATION, storage, Date.now());
+  assert.equal(gotLegacy.rawCode, 51);
+  assert.equal(gotLegacy.code, 1);
+  assert.equal(gotLegacy.hourlyCodes[0], 3);
+  assert.equal(gotLegacy.hourlyCloud, null);
 });
 Date.now = RealDateNow;
 

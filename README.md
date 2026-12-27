@@ -20,7 +20,7 @@ npm run test:desktop  # desktop host helpers (Python unittest)
 
 ## Desktop widget (Linux, pywebview)
 
-Same codebase as the web PWA, wrapped in a small native window (frameless widget, drag anywhere, 8 resize grips, right-click menu, size presets 120–420 px, native notifications).
+Same codebase as the web PWA, wrapped in a small native window (frameless widget, drag anywhere, 8 resize grips, right-click menu, size presets 100–420 px, native notifications).
 
 ```bash
 ./desktop/install.sh            # creates .venv with pywebview + app menu entry (--autostart optional)

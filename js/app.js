@@ -918,7 +918,10 @@ function updateHUD(ctx, nowMs) {
     setText(els.city, weatherState.city || "—");
   }
   setText(els.condition, ctx.text);
-  setText(els.date, formatCityDate(nowP, lang));
+  const dateText = formatCityDate(nowP, lang);
+  const cloudPct = Number(ctx.cloudPct);
+  const showCloud = !!(weatherState && weatherState.fetchedOk) && Number.isFinite(cloudPct) && ctx.cloudPct !== null && ctx.cloudPct !== undefined;
+  setText(els.date, showCloud ? `${dateText} · ${t("weather.cloudPct", { pct: Math.round(cloudPct) })}` : dateText);
 
   // Large temperature or countdown timer
   if (active) {

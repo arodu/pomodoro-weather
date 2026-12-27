@@ -1,7 +1,8 @@
 // Weather: Open-Meteo (forecast, geocoding, reverse geocoding),
-// WMO mappings (scene parameters identical to the desktop app), offline cache
-// and "pseudo-UTC" time helpers (the city's local time is represented as ms
-// UTC shifted by utcOffsetSeconds, so we don't depend on the browser timezone).
+// WMO mappings (effective codes + real cloud cover; rain/snow/fog/thunder
+// parameters as in the desktop app), offline cache and "pseudo-UTC" time
+// helpers (the city's local time is represented as ms UTC shifted by
+// utcOffsetSeconds, so we don't depend on the browser timezone).
 
 import { WEATHER_CACHE_KEY, DEFAULT_LOCATION } from "./config.js";
 import { translate } from "./i18n.js";
@@ -135,27 +136,55 @@ export function describeWeather(code, isDay, hour, lang = "en") {
   return L.variable;
 }
 
+// Light precipitation codes (drizzle, light rain, rain showers).
+const LIGHT_PRECIP_CODES = new Set([51, 53, 55, 56, 57, 61, 80]);
+export const MIN_RAIN_RATE_MM_H = 0.4;
+
+// Models sometimes emit light precipitation codes (e.g. 51 "light drizzle")
+// with a trace of rain under a mostly clear sky. When the precipitation rate
+// is below MIN_RAIN_RATE_MM_H (0.4 mm/h) the code is replaced by a sky code
+// derived from the real cloud cover, so the label and the scene match reality.
+// `periodMinutes` is the accumulation window of `precipitationMm`: 15 for
+// Open-Meteo `current.precipitation`, 60 for `hourly.precipitation`.
+export function effectiveCode(code, precipitationMm, cloudCoverPct, periodMinutes = 15) {
+  if (code === null || code === undefined) return code;
+  const c = Number(code);
+  if (!Number.isFinite(c)) return code;
+  if (!LIGHT_PRECIP_CODES.has(c)) return c;
+  const p = Number(precipitationMm);
+  const period = Number(periodMinutes);
+  const rate = Number.isFinite(p) ? (p * 60) / Math.max(1, Number.isFinite(period) && period > 0 ? period : 15) : 0;
+  if (rate >= MIN_RAIN_RATE_MM_H) return c;
+  const cloud = Math.max(0, Math.min(100, Number(cloudCoverPct) || 0));
+  if (cloud < 12.5) return 0;
+  if (cloud < 37.5) return 1;
+  if (cloud < 75) return 2;
+  return 3;
+}
+
 export function weatherConditions(code, cloudCoverPct, windKmh) {
   code = code === null || code === undefined ? -1 : Number(code);
-  const raw = Math.max(0, Math.min(1, (Number(cloudCoverPct) || 0) / 100));
-  const c = { cloud: raw, rain: 0, snow: 0, fog: 0, thunder: false, wind: 0, precipProb: 0 };
+  const hasCloud = cloudCoverPct !== null && cloudCoverPct !== undefined && cloudCoverPct !== ""
+    && Number.isFinite(Number(cloudCoverPct));
+  // Cloud cover is always the real cloud_cover value (current or hourly);
+  // the typical coverage per code is only a fallback when it is missing.
+  const cloud = hasCloud
+    ? Math.max(0, Math.min(1, Number(cloudCoverPct) / 100))
+    : Math.max(0, Math.min(1, cloudForCode(code) / 100));
+  const c = { cloud, rain: 0, snow: 0, fog: 0, thunder: false, wind: 0, precipProb: 0 };
 
-  if (code === 0) c.cloud = raw * 0.25;
-  else if (code === 1) c.cloud = Math.max(raw, 0.12) * 0.85;
-  else if (code === 2) c.cloud = Math.max(raw, 0.45);
-  else if (code === 3) c.cloud = 1.0;
-  else if (code === 45 || code === 48) { c.fog = 1.0; c.cloud = Math.max(raw, 0.55); }
-  else if ([51, 53, 55, 56, 57].includes(code)) { c.rain = 0.32; c.cloud = Math.max(raw, 0.75); }
-  else if (code === 61 || code === 80) { c.rain = 0.55; c.cloud = Math.max(raw, 0.82); }
-  else if (code === 63 || code === 66 || code === 81) { c.rain = 0.78; c.cloud = Math.max(raw, 0.92); }
-  else if (code === 65 || code === 67 || code === 82) { c.rain = 1.0; c.cloud = 1.0; }
-  else if (code === 71 || code === 77) { c.snow = 0.45; c.cloud = Math.max(raw, 0.82); }
-  else if (code === 73) { c.snow = 0.72; c.cloud = Math.max(raw, 0.9); }
-  else if (code === 75) { c.snow = 1.0; c.cloud = 1.0; }
-  else if (code === 85) { c.snow = 0.55; c.cloud = Math.max(raw, 0.85); }
-  else if (code === 86) { c.snow = 0.95; c.cloud = 1.0; }
-  else if (code === 95) { c.rain = 0.8; c.thunder = true; c.cloud = 1.0; }
-  else if (code === 96 || code === 99) { c.rain = 1.0; c.thunder = true; c.cloud = 1.0; }
+  if (code === 45 || code === 48) c.fog = 1.0;
+  else if ([51, 53, 55, 56, 57].includes(code)) c.rain = 0.32;
+  else if (code === 61 || code === 80) c.rain = 0.55;
+  else if (code === 63 || code === 66 || code === 81) c.rain = 0.78;
+  else if (code === 65 || code === 67 || code === 82) c.rain = 1.0;
+  else if (code === 71 || code === 77) c.snow = 0.45;
+  else if (code === 73) c.snow = 0.72;
+  else if (code === 75) c.snow = 1.0;
+  else if (code === 85) c.snow = 0.55;
+  else if (code === 86) c.snow = 0.95;
+  else if (code === 95) { c.rain = 0.8; c.thunder = true; }
+  else if (code === 96 || code === 99) { c.rain = 1.0; c.thunder = true; }
 
   c.wind = Math.max(0, Math.min(1, (Number(windKmh) || 0) / 55));
   return c;
@@ -196,6 +225,7 @@ export function fallbackState(location, utcOffsetSeconds = null, tzName = "") {
     temp: temps[p.hour % 24],
     feelsLike: temps[p.hour % 24],
     code: 0,
+    rawCode: 0,
     cloudCover: 10,
     windSpeed: 6,
     precipitation: 0,
@@ -206,6 +236,7 @@ export function fallbackState(location, utcOffsetSeconds = null, tzName = "") {
     nextSunset: sunset + 86400000,
     hourlyTemps: temps,
     hourlyCodes: new Array(24).fill(0),
+    hourlyCloud: new Array(24).fill(10),
     hourlyPrecipProb: new Array(24).fill(5),
     hourlyWind: new Array(24).fill(6),
     fetchedOk: false,
@@ -286,7 +317,7 @@ export async function fetchForecast(location, opts = {}) {
       "temperature_2m", "apparent_temperature", "is_day", "precipitation",
       "weather_code", "cloud_cover", "wind_speed_10m",
     ].join(","),
-    hourly: "temperature_2m,weather_code,precipitation_probability,wind_speed_10m",
+    hourly: "temperature_2m,weather_code,precipitation_probability,precipitation,cloud_cover,wind_speed_10m",
     daily: "sunrise,sunset",
     timezone: "auto",
     forecast_days: 3,
@@ -315,10 +346,14 @@ export async function fetchForecast(location, opts = {}) {
   const temps = hourly.temperature_2m || [];
   const codes = hourly.weather_code || [];
   const preps = hourly.precipitation_probability || [];
+  const precsH = hourly.precipitation || [];
+  const cloudsH = hourly.cloud_cover || [];
   const winds = hourly.wind_speed_10m || [];
   const byHourT = new Array(24).fill(null);
   const byHourC = new Array(24).fill(null);
   const byHourP = new Array(24).fill(0);
+  const byHourPr = new Array(24).fill(null);
+  const byHourCl = new Array(24).fill(null);
   const byHourW = new Array(24).fill(null);
   for (let i = 0; i < times.length; i++) {
     const ts = String(times[i]);
@@ -328,14 +363,28 @@ export async function fetchForecast(location, opts = {}) {
     if (temps[i] !== null && temps[i] !== undefined) byHourT[h] = Number(temps[i]);
     if (codes[i] !== null && codes[i] !== undefined) byHourC[h] = Number(codes[i]);
     if (preps[i] !== null && preps[i] !== undefined) byHourP[h] = Number(preps[i]);
+    if (precsH[i] !== null && precsH[i] !== undefined) byHourPr[h] = Number(precsH[i]);
+    if (cloudsH[i] !== null && cloudsH[i] !== undefined) byHourCl[h] = Number(cloudsH[i]);
     if (winds[i] !== null && winds[i] !== undefined) byHourW[h] = Number(winds[i]);
   }
-  const currentCode = Number(current.weather_code ?? 0);
+  const rawCurrentCode = Number(current.weather_code ?? 0);
   const currentTemp = Number(current.temperature_2m ?? 26);
   const currentWind = Number(current.wind_speed_10m ?? 0);
+  const currentPrecip = Number(current.precipitation ?? 0) || 0;
+  const hasCurrentCloud = current.cloud_cover !== null && current.cloud_cover !== undefined
+    && current.cloud_cover !== "" && Number.isFinite(Number(current.cloud_cover));
+  const currentCloud = hasCurrentCloud ? Number(current.cloud_cover) : cloudForCode(rawCurrentCode);
+  // current.precipitation accumulates over current.interval seconds (15 min).
+  const currentPeriodMin = (Number(current.interval) || 900) / 60;
+  const currentCode = effectiveCode(rawCurrentCode, currentPrecip, currentCloud, currentPeriodMin);
   const fallbackTemp = Number.isFinite(currentTemp) ? currentTemp : 26;
   const hourlyTemps = byHourT.map((v) => (v === null ? fallbackTemp : v));
-  const hourlyCodes = byHourC.map((v) => (v === null ? currentCode : v));
+  const hourlyRawCodes = byHourC.map((v) => (v === null ? rawCurrentCode : v));
+  const hourlyCloud = byHourCl.map((v, h) => (
+    v === null ? (byHourC[h] === null ? currentCloud : cloudForCode(hourlyRawCodes[h])) : v
+  ));
+  // hourly.precipitation accumulates over the preceding hour (60 min).
+  const hourlyCodes = hourlyRawCodes.map((v, h) => effectiveCode(v, byHourPr[h], hourlyCloud[h], 60));
   const hourlyWind = byHourW.map((v) => (v === null ? currentWind : v));
 
   return {
@@ -346,9 +395,10 @@ export async function fetchForecast(location, opts = {}) {
     temp: currentTemp,
     feelsLike: Number(current.apparent_temperature ?? currentTemp),
     code: currentCode,
-    cloudCover: Number(current.cloud_cover ?? 0) || 0,
+    rawCode: rawCurrentCode,
+    cloudCover: currentCloud,
     windSpeed: currentWind,
-    precipitation: Number(current.precipitation ?? 0) || 0,
+    precipitation: currentPrecip,
     isDay: Number(current.is_day ?? 1) === 1,
     sunrise,
     sunset,
@@ -356,6 +406,7 @@ export async function fetchForecast(location, opts = {}) {
     nextSunset,
     hourlyTemps,
     hourlyCodes,
+    hourlyCloud,
     hourlyPrecipProb: byHourP,
     hourlyWind,
     fetchedOk: true,
@@ -395,6 +446,15 @@ export function loadWeatherCache(location, storage, nowMs = Date.now()) {
     if (!payload || !payload.state) return null;
     if (locKey(location) !== payload.locationKey) return null;
     const state = payload.state;
+    // Normalize states cached before effective codes / hourly cloud existed.
+    if (state.rawCode === undefined) {
+      state.rawCode = state.code;
+      state.code = effectiveCode(state.rawCode, state.precipitation, state.cloudCover, 15);
+      if (Array.isArray(state.hourlyCodes)) {
+        state.hourlyCodes = state.hourlyCodes.map((c) => effectiveCode(c, null, cloudForCode(c), 60));
+      }
+    }
+    if (!Array.isArray(state.hourlyCloud) || state.hourlyCloud.length !== 24) state.hourlyCloud = null;
     const age = (nowMs - Number(payload.savedAt || 0)) / 1000;
     if (age > 6 * 3600) return null; // stale cache: use fallback, not yesterday's data
     const today = pseudoDateISO(cityNowPseudo(state, nowMs));
@@ -432,7 +492,9 @@ export function buildRenderContext(state, previewPseudoMs = null, nowMs = Date.n
     temp = t0 + (t1 - t0) * (p.minute / 60);
     code = codes[hour];
     windKmh = winds[hour];
-    cloudPct = cloudForCode(code);
+    cloudPct = Array.isArray(state.hourlyCloud) && state.hourlyCloud.length === 24
+      ? state.hourlyCloud[hour]
+      : cloudForCode(code);
   }
   const cond = weatherConditions(code, cloudPct, windKmh);
   cond.precipProb = Math.max(0, Math.min(1, (Number(preps[hour]) || 0) / 100));
