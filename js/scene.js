@@ -7,7 +7,9 @@
 //  - left grove, saman/ceiba/cuji/araguaney/palms, 3D cabin, dock and boat
 //  - lake with geometric reflection, horizon line, sun/moon column, ripples and waves
 //  - foreground: promontory, dark bank, silhouette palms, reeds, cattails, birds
-//  - rain/snow/fog/lightning/hail, rainbow, shooting stars, fireworks
+//  - rain/snow/fog/lightning/hail, rainbow, fireworks
+//  - ambient events (port of ambient.py): meteor showers, ISS, airplane, Venus,
+//    lunar halo/veil/eclipse
 //  - smooth weather and time transitions (never jumps; clouds enter from the edge)
 // Rule: NEVER mutate the base palettes.
 
@@ -80,6 +82,45 @@ function cycleWindow(label, t, period, duration, chance, dateKey) {
   const start = rng() * Math.max(1e-4, period - duration);
   if (roll >= chance || !(local >= start && local < start + duration)) return { p: null, rng, cycle };
   return { p: (local - start) / duration, rng, cycle };
+}
+
+// Ambient events (port of the desktop ambient.py): deterministic windows
+// seeded by date and cycle, so they never flicker per frame.
+const METEOR_SHOWERS = [
+  // [month, day, spreadDays, strength]
+  [1, 3, 2.5, 0.90],   // Quadrantids
+  [4, 22, 2.0, 0.55],  // Lyrids
+  [5, 6, 2.0, 0.55],   // Eta Aquariids
+  [8, 12, 2.5, 0.95],  // Perseids
+  [10, 21, 2.0, 0.65], // Orionids
+  [11, 17, 2.0, 0.70], // Leonids
+  [12, 14, 2.5, 1.00], // Geminids
+];
+const LUNAR_ECLIPSES = {
+  "2026-03-03": 1.00, // total
+  "2026-08-28": 0.55, // partial
+  "2027-02-20": 0.35, // penumbral
+  "2027-07-18": 0.45, // partial/penumbral
+  "2027-08-17": 0.35,
+};
+function meteorIntensity(pp) {
+  let best = 0;
+  const cur = Date.UTC(pp.year, pp.month - 1, pp.day);
+  for (const [m, d, spread, strength] of METEOR_SHOWERS) {
+    for (const y of [pp.year - 1, pp.year, pp.year + 1]) {
+      const diff = Math.abs(cur - Date.UTC(y, m - 1, d)) / 86400000;
+      if (diff <= spread + 0.5) {
+        const val = strength * Math.max(0, 1 - diff / (spread + 0.6));
+        if (val > best) best = val;
+      }
+    }
+  }
+  return best;
+}
+const envSin = (p, power = 0.8) => (p === null || p === undefined ? 0 : Math.pow(Math.sin(Math.PI * clamp01(p)), power));
+function dateKeyOf(now) {
+  const pp = pseudoParts(now);
+  return `${pp.year}-${String(pp.month).padStart(2, "0")}-${String(pp.day).padStart(2, "0")}`;
 }
 
 const MOON_REF = Date.UTC(2000, 0, 6, 18, 14);
@@ -197,6 +238,9 @@ export class SceneRenderer {
     // Tree templates (cache)
     this.treeTemplates = new Map();
     this.cabinSmoke = null;
+
+    // Ambient events state (deterministic windows per date/cycle)
+    this.amb = null;
 
     // Deterministic particles / events
     this._initStars();
@@ -1069,6 +1113,16 @@ export class SceneRenderer {
     this.buf[i] = c[0]; this.buf[i + 1] = c[1]; this.buf[i + 2] = c[2];
   }
 
+  /** Alpha-blends a colour into an existing buffer pixel */
+  _blendPx(x, y, c, a) {
+    if (x < 0 || y < 0 || x >= this.W || y >= this.H || a <= 0) return;
+    const o = (y * this.W + x) * 3;
+    const inv = 1 - a;
+    this.buf[o] = this.buf[o] * inv + c[0] * a;
+    this.buf[o + 1] = this.buf[o + 1] * inv + c[1] * a;
+    this.buf[o + 2] = this.buf[o + 2] * inv + c[2] * a;
+  }
+
   _rect(x0, y0, x1, y1, c) {
     const xa = Math.max(0, Math.round(x0)), xb = Math.min(this.W - 1, Math.round(x1));
     const ya = Math.max(0, Math.round(y0)), yb = Math.min(this.H - 1, Math.round(y1));
@@ -1107,16 +1161,28 @@ export class SceneRenderer {
   render(env, t) {
     const cond = this._smooth(env, t);
     const { pal: rawPal, sun, moon, nightW, daylight } = this._lighting(env);
-    const pal = this._adjustPalette(rawPal, cond, nightW, daylight);
+    let pal = this._adjustPalette(rawPal, cond, nightW, daylight);
+    const amb = this._updateAmbient(env, cond, sun, moon, nightW, t);
+    // Lunar eclipse: copper moon (palette copy, never the base palettes).
+    if (amb.lunarEclipse > 0.01 && moon) {
+      const k = Math.min(1, amb.lunarEclipse);
+      pal = {
+        ...pal,
+        moon_core: mix(pal.moon_core, [214, 112, 78], k),
+        moon_crater: mix(pal.moon_crater, [150, 62, 50], k),
+        moon_glow: mix(pal.moon_glow, [222, 146, 98], k),
+      };
+    }
     this.bandColor = pal.band;
-    this.cur = { env, cond, pal, rawPal, sun, moon, nightW, daylight, t, now: this.smoothNow };
+    this.cur = { env, cond, pal, rawPal, sun, moon, nightW, daylight, t, now: this.smoothNow, amb };
     this._clearBuf(pal);
     this._drawSky();
     if (nightW > 0.05 && cond.cloud < 0.95 && cond.fog < 0.65) this._drawStars();
+    this._drawSkyAmbient();         // meteors, satellite, airplane, Venus, lunar halo (behind sun/moon)
     if (this.cur.sun) this._drawSun();
     if (this.cur.moon) this._drawMoon();
     this._drawClouds();
-    this._drawAmbient();            // shooting stars, rainbow, fireworks (over clouds, behind mountains)
+    this._drawAmbient();            // rainbow, fireworks (over clouds, behind mountains)
     this._drawMountains();
     this._drawShoreCabinTrees();
     this._drawWater();
@@ -1212,9 +1278,10 @@ export class SceneRenderer {
   }
 
   _drawMoon() {
-    const { pal, cond, moon } = this.cur;
+    const { pal, cond, moon, amb } = this.cur;
+    const veil = amb ? amb.moonVeil : 0;
     const dayDim = moon.day ? 0.42 : 1.0;
-    const dim = dayDim * (1 - 0.78 * cond.cloud - 0.55 * cond.fog);
+    const dim = dayDim * (1 - 0.78 * cond.cloud - 0.55 * cond.fog) * (1 - 0.30 * veil);
     if (dim < 0.22) return;
     const r = moon.r;
     const cx = moon.x, cy = moon.y;
@@ -1226,8 +1293,10 @@ export class SceneRenderer {
       [0.25, 0.14, 0.22], [-0.18, 0.34, 0.15], [0.35, -0.26, 0.13],
     ];
     const earth = lin2(pal.sky_low, 0.65, pal.sky_hor, 0.35);
-    const core = moon.day ? lin2(pal.moon_core, 0.65, pal.sky_low, 0.35) : pal.moon_core;
-    const crater = moon.day ? lin2(pal.moon_crater, 0.55, pal.sky_low, 0.45) : pal.moon_crater;
+    // Thin cloud veil attenuates the moon colours toward the low sky.
+    const atten = 1 - 0.32 * veil;
+    const core = moon.day ? lin2(pal.moon_core, 0.65, pal.sky_low, 0.35) : mix(pal.moon_core, pal.sky_low, 1 - atten);
+    const crater = moon.day ? lin2(pal.moon_crater, 0.55, pal.sky_low, 0.45) : mix(pal.moon_crater, pal.sky_low, 1 - atten);
     const y0 = Math.max(0, Math.floor(cy - r - 1));
     const y1 = Math.min(this.HOR, Math.ceil(cy + r + 1));
     const x0 = Math.max(0, Math.floor(cx - r - 1));
@@ -1927,7 +1996,8 @@ export class SceneRenderer {
         };
       }
     } else if (moon && !moon.day) {
-      const moonVis = (1.0 - 1.12 * cond.cloud - 0.75 * cond.rain - 0.55 * cond.fog) * (0.4 + 0.6 * moon.illum);
+      const moonVis = (1.0 - 1.12 * cond.cloud - 0.75 * cond.rain - 0.55 * cond.fog) * (0.4 + 0.6 * moon.illum)
+        * (1.0 - 0.45 * (this.cur.amb ? this.cur.amb.moonVeil : 0));
       if (moonVis > 0.08) {
         body = { cx: moon.x, bodyR: moon.r, vis: moonVis, hi: pal.moon_core, mid: lin2(pal.moon_core, 0.68, pal.ripple, 0.32) };
       }
@@ -2334,6 +2404,7 @@ export class SceneRenderer {
         }
       }
     }
+
   }
 
   // -------------------------------------------------------------- weather
@@ -2523,29 +2594,229 @@ export class SceneRenderer {
   }
 
   // ------------------------------------------------------- ambient events
+  // ============================================================ AMBIENT EVENTS
+  // Deterministic occasional sky details (port of ambient.py): meteor
+  // showers, ISS, distant airplane, Venus and lunar halo/veil/eclipse.
+  _updateAmbient(env, cond, sun, moon, nightW, t) {
+    const S = this.S, W = this.W, HOR = this.HOR;
+    const now = this.smoothNow ?? env.nowPseudo;
+    const pp = pseudoParts(now);
+    const dkey = dateKeyOf(now);
+    const amb = {
+      meteors: [], satellite: null, airplane: null, venus: null,
+      halo: 0, moonVeil: 0, lunarEclipse: 0, godRays: 0, heatFlash: 0,
+      windBoost: 0, fogOpen: 1, snowAccum: 0, sunShower: 0, rainbow: 0,
+      fish: null, garland: false, bats: null, flock: null, petals: false,
+    };
+
+    const calmSky = cond.rain < 0.05 && cond.snow < 0.05 && cond.fog < 0.42;
+
+    // --- Shooting stars and dated meteor showers (night)
+    if (nightW > 0.32 && cond.cloud < 0.58 && calmSky) {
+      const inten = meteorIntensity(pp);
+      let win = null;
+      if (inten > 0.15) {
+        const period = Math.max(2.3, 7.8 - 4.8 * inten);
+        const w = cycleWindow("meteor_shower", t, period, 0.78, 0.92, dkey);
+        if (w.p !== null) win = w;
+      }
+      if (!win) {
+        const w = cycleWindow("meteor_single", t, 26.0, 0.85, 0.72, dkey);
+        if (w.p !== null) win = w;
+      }
+      if (win) {
+        const r = win.rng;
+        const dir = r() < 0.72 ? 1 : -1;
+        const x0 = dir > 0 ? (0.05 + r() * 0.62) * W : (0.30 + r() * 0.62) * W;
+        const y0 = (0.04 + r() * 0.34) * HOR;
+        let dx = dir * (18 + r() * 16) * S;
+        const dy = (9 + r() * 9) * S;
+        if (x0 + dx > W - 4 * S) dx = W - 4 * S - x0;
+        if (x0 + dx < 4 * S) dx = 4 * S - x0;
+        amb.meteors.push({
+          x: x0, y: y0, dx, dy, p: win.p, trail: (10 + r() * 8) * S,
+          bright: inten > 0.15 ? 0.85 + 0.15 * inten : 0.75,
+        });
+      }
+    }
+
+    // --- ISS satellite crossing a clear night sky
+    if (nightW > 0.42 && cond.cloud < 0.40 && cond.fog < 0.30 && cond.rain < 0.04 && cond.snow < 0.04) {
+      const w = cycleWindow("satellite", t, 130.0, 32.0, 0.60, dkey);
+      if (w.p !== null) {
+        const r = w.rng;
+        const dir = r() < 0.5 ? 1 : -1;
+        amb.satellite = {
+          p: w.p,
+          x0: dir > 0 ? -4 * S : W + 4 * S, x1: dir > 0 ? W + 4 * S : -4 * S,
+          y0: (0.12 + r() * 0.20) * HOR, y1: (0.22 + r() * 0.28) * HOR,
+        };
+      }
+    }
+
+    // --- Distant airplane (dusk / night, calm sky)
+    if ((nightW > 0.28 || (sun && sun.elev < 0.30)) && cond.cloud < 0.68 && cond.fog < 0.50
+        && cond.rain < 0.20 && cond.snow < 0.15) {
+      const w = cycleWindow("airplane", t, 150.0, 32.0, 0.55, dkey);
+      if (w.p !== null) {
+        const r = w.rng;
+        const dir = r() < 0.5 ? 1 : -1;
+        amb.airplane = {
+          p: w.p,
+          x0: dir > 0 ? -5 * S : W + 5 * S, x1: dir > 0 ? W + 5 * S : -5 * S,
+          y0: (0.20 + r() * 0.24) * HOR, y1: (0.14 + r() * 0.22) * HOR,
+        };
+      }
+    }
+
+    // --- Venus (morning / evening star near the horizon)
+    if (cond.cloud < 0.55 && cond.fog < 0.30 && cond.rain < 0.05 && cond.snow < 0.05) {
+      if (env.sunrise != null) {
+        const delta = (now - env.sunrise) / 1000;
+        if (delta >= -45 * 60 && delta <= 25 * 60) {
+          amb.venus = { x: this.tx(30), y: HOR * 0.55, phase: (delta + 2700) / 4200 };
+        }
+      }
+      if (!amb.venus && env.sunset != null) {
+        const delta = (now - env.sunset) / 1000;
+        if (delta >= -20 * 60 && delta <= 50 * 60) {
+          amb.venus = { x: this.tx(176), y: HOR * 0.53, phase: (delta + 1200) / 4200 };
+        }
+      }
+    }
+
+    // --- Lunar halo, thin cloud veil and lunar eclipses
+    if (moon && !moon.day && nightW > 0.28) {
+      if (moon.illum > 0.35 && cond.cloud > 0.04 && cond.cloud < 0.55 && cond.fog < 0.50
+          && cond.rain < 0.05 && cond.snow < 0.12) {
+        const w = cycleWindow("moon_halo", t, 150.0, 48.0, 0.55, dkey);
+        amb.halo = envSin(w.p, 0.65);
+      }
+      const wv = cycleWindow("moon_veil", t, 105.0, 24.0, 0.45, dkey);
+      amb.moonVeil = envSin(wv.p, 0.8);
+      amb.lunarEclipse = LUNAR_ECLIPSES[dkey] || 0;
+    }
+
+    this.amb = amb;
+    return amb;
+  }
+
+  // Sky ambient layer: drawn after stars and before sun/moon/clouds.
+  _drawSkyAmbient() {
+    const { pal, amb, t } = this.cur;
+    if (!amb) return;
+    const W = this.W, HOR = this.HOR, S = this.S;
+    const starC = lin2(pal.star, 0.6, pal.sun_core, 0.4);
+    const tailMid = lin2(starC, 0.65, pal.sky_low, 0.35);
+    const tailDim = lin2(starC, 0.35, pal.sky_mid, 0.65);
+
+    // Meteors: solid 3-step trail with a clean dotted tail
+    for (const m of amb.meteors) {
+      const p = m.p;
+      const fade = Math.min(1, p / 0.10) * Math.min(1, (1 - p) / 0.25);
+      if (fade <= 0.08) continue;
+      const hx = m.x + m.dx * p, hy = m.y + m.dy * p;
+      const dl = Math.max(1e-4, Math.hypot(m.dx, m.dy));
+      const ux = m.dx / dl, uy = m.dy / dl;
+      const steps = Math.max(4, Math.round(m.trail * fade));
+      for (let st = 0; st <= steps; st++) {
+        const frac = st / Math.max(1, steps);
+        if (frac > 0.68 && (st & 1)) continue;
+        const c = frac < 0.22 ? starC : frac < 0.60 ? tailMid : tailDim;
+        this._p(Math.round(hx - ux * st), Math.round(hy - uy * st), c);
+      }
+    }
+
+    // Slow satellite with a soft twinkle
+    if (amb.satellite) {
+      const s = amb.satellite;
+      const px = Math.round(s.x0 + (s.x1 - s.x0) * s.p);
+      const py = Math.round(s.y0 + (s.y1 - s.y0) * s.p);
+      const tw = Math.sin(t * 3.6 + s.p * 18.0) > -0.3;
+      this._p(px, py, tw ? starC : tailMid);
+      if (S >= 1.8) this._p(px, py + 1, tailDim);
+    }
+
+    // Distant airplane: dotted trail + blinking red light
+    if (amb.airplane) {
+      const a = amb.airplane;
+      const p = a.p;
+      if (p > 0.04 && p < 0.96) {
+        const px = a.x0 + (a.x1 - a.x0) * p;
+        const py = a.y0 + (a.y1 - a.y0) * p;
+        const prevP = Math.max(0, p - 0.018);
+        const tx = a.x0 + (a.x1 - a.x0) * prevP;
+        const ty = a.y0 + (a.y1 - a.y0) * prevP;
+        let ux = px - tx, uy = py - ty;
+        const ul = Math.hypot(ux, uy) || 1;
+        ux /= ul; uy /= ul;
+        const trailCol = lin2(pal.cloud_shadow, 0.45, pal.sky_mid, 0.55);
+        const dots = [2.0, 4.2, 6.8, 9.8];
+        for (let k = 0; k < dots.length; k++) {
+          const d = dots[k] * S;
+          const c = mix(trailCol, pal.sky_mid, 0.16 * k);
+          this._p(Math.round(px - ux * d), Math.round(py - uy * d), c);
+        }
+        const xi = Math.round(px), yi = Math.round(py);
+        const blink = Math.floor(t * 2.6) % 2 === 0;
+        this._p(xi, yi, blink ? [255, 96, 86] : tailMid);
+        this._p(xi - 1, yi, starC);
+        if (S >= 1.8) {
+          this._p(xi - 1, yi - 1, tailMid);
+          this._p(xi + 1, yi, starC);
+        }
+      }
+    }
+
+    // Venus (lucero): bright core with pulsing four-point glint
+    if (amb.venus) {
+      const v = amb.venus;
+      const vx = Math.round(v.x), vy = Math.round(v.y);
+      const pulse = Math.sin(t * 0.8 + v.phase * 6.0) > -0.4;
+      const core = pal.sun_core;
+      const arm = lin2(core, 0.55, pal.sky_low, 0.45);
+      this._p(vx, vy, core);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) this._p(vx + dx, vy + dy, pulse ? core : arm);
+      if (pulse) {
+        for (const [dx, dy] of [[2, 0], [-2, 0], [0, 2], [0, -2]]) this._p(vx + dx, vy + dy, arm);
+      }
+    }
+
+    // Lunar halo (22 deg ring + two parhelia), flat translucent layers
+    if (amb.halo > 0.04 && this.cur.moon) {
+      const moon = this.cur.moon;
+      const cx = moon.x, cy = moon.y, R = moon.r * 2.45;
+      const ringW = Math.max(1, 1.3 * S);
+      const pad = Math.ceil(3.4 * S + 2);
+      const y0 = Math.max(0, Math.floor(cy - R - pad)), y1 = Math.min(HOR, Math.ceil(cy + R + pad));
+      const x0 = Math.max(0, Math.floor(cx - R - pad)), x1 = Math.min(W, Math.ceil(cx + R + pad));
+      const haloCol = lin2(pal.moon_glow, 0.55, pal.cloud_top, 0.45);
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const px = x + 0.5, py = y + 0.5;
+          const d = Math.hypot(px - cx, py - cy);
+          let a = 0;
+          const band = Math.abs(d - R);
+          if (band <= ringW) a = 0.30;
+          else if (band <= ringW * 2.1) a = 0.13;
+          for (const side of [-1, 1]) {
+            const d2 = Math.hypot(px - (cx + side * R), py - cy);
+            if (d2 <= 1.6 * S) a = Math.max(a, 0.34);
+            else if (d2 <= 3.0 * S) a = Math.max(a, 0.15);
+          }
+          if (a <= 0) continue;
+          a = Math.floor(a * amb.halo * 6 + 0.5) / 6;
+          if (a > 0) this._blendPx(x, y, haloCol, a);
+        }
+      }
+    }
+  }
+
+  // Front ambient layer (after clouds, before mountains): crepuscular rays,
+  // rainbow, fireworks and bats.
   _drawAmbient() {
     const { pal, cond, sun, nightW, t, now } = this.cur;
     const W = this.W, HOR = this.HOR, S = this.S;
-    const seg = Math.floor(t / 7.0);
-    const local = (t % 7.0) / 7.0;
-
-    // Shooting stars on a clear night
-    if (nightW > 0.45 && cond.cloud < 0.5 && cond.rain < 0.05) {
-      const r = rand01(seg * 977 + 5);
-      if (r < 0.55 && local < 0.18) {
-        const p = local / 0.18;
-        const x0 = 30 + rand01(seg * 131) * (W * 0.6), y0 = 20 + rand01(seg * 71) * (HOR * 0.34);
-        const dx = 26 + (rand01(seg * 53)) * 24, dy = 10 + rand01(seg * 37) * 10;
-        const cx = x0 + dx * p, cy = y0 + dy * p;
-        const bright = [255, 250, 232];
-        for (let k = 1; k <= 9; k++) {
-          const q = Math.max(0, p - k * 0.012);
-          const xx = Math.round(x0 + dx * q), yy = Math.round(y0 + dy * q);
-          if (yy < HOR - 4) this._p(xx, yy, k < 4 ? bright : mix(bright, pal.sky_mid, k / 9));
-        }
-        this._p(Math.round(cx), Math.round(cy), bright);
-      }
-    }
 
     // Rainbow with a passing shower (only if rain is likely)
     if (sun && cond.precipProb >= 0.6 && sun.elev >= 0.1 && sun.elev <= 0.72 &&
