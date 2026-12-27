@@ -1,4 +1,5 @@
 {
+  "id": "./",
   "name": "Weather Pomodoro · Los Morros de San Juan",
   "short_name": "Weather Pomodoro",
   "description": "Weather, pomodoro and hi-bit pixel-art landscape widget of Los Morros de San Juan.",
@@ -10,10 +11,45 @@
   "orientation": "any",
   "background_color": "#061121",
   "theme_color": "#0a2230",
-  "categories": ["weather", "productivity", "lifestyle"],
+  "categories": [
+    "weather",
+    "productivity",
+    "lifestyle"
+  ],
   "icons": [
-    { "src": "./assets/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
-    { "src": "./assets/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
-    { "src": "./assets/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+    {
+      "src": "./assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "./assets/og-image.png",
+      "sizes": "1200x630",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "Weather Pomodoro in landscape: Los Morros de San Juan at golden hour with lake, cabin and HUD controls"
+    },
+    {
+      "src": "./assets/screenshot-narrow.png",
+      "sizes": "390x844",
+      "type": "image/png",
+      "form_factor": "narrow",
+      "label": "Weather Pomodoro on a portrait phone: landscape scene, temperature and pomodoro controls"
+    }
   ]
 }

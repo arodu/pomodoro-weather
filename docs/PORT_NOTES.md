@@ -71,7 +71,7 @@ Reference: `../clima-pomodoro`. This document summarizes what was ported, where 
 
 ## PWA / GitHub Pages
 
-- `manifest.webmanifest`: `start_url:"./"`, `scope:"./"`, `display:"standalone"`, `orientation:"portrait-primary"`, 192/512/maskable icons.
+- `manifest.webmanifest`: `id:"./"`, `start_url:"./"`, `scope:"./"`, `display:"standalone"`, `orientation:"any"`, 192/512/maskable icons, and `screenshots` (wide 1200×630 `assets/og-image.png` + narrow 390×844 `assets/screenshot-narrow.png`) for the richer desktop/Android install prompt.
 - `sw.js`: `VERSION` (bump when the shell changes), `SHELL` with relative paths resolved against `SCOPE_URL`; navigation → cached `index.html`; same-origin static cache-first + background update; cross-origin requests (APIs) are not intercepted.
 - Workflow `.github/workflows/pages.yml`: on push to `main`, configures Pages, uploads the root as an artifact and deploys with `actions/deploy-pages`. The repository's Pages source must be set once to GitHub Actions in Settings → Pages (`configure-pages` cannot enable Pages with the default `GITHUB_TOKEN`). Site URL: `https://arodu.github.io/pomodoro-weather/`.
 - Open Graph / Twitter Card: `index.html` includes `og:*` and `twitter:*` tags with **absolute** URLs to `https://arodu.github.io/pomodoro-weather/` and `assets/og-image.png` (1200×630, a screenshot of the real landscape app at golden hour). Update the absolute URLs if the site moves. `og-image.png` is not in the SW shell (crawlers only).
