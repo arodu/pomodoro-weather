@@ -32,7 +32,7 @@ Status as of 2026-12-27. Reference: `../clima-pomodoro` (desktop).
 - [x] Single actor boat: moored, occasional crossing, or heading out to fish with rower/rod/buoy/bite/lantern/return; fishing spots rotate across the lake (center, cove, shore, morros, pool, dock).
 - [x] Pomodoro ↔ scene work faenas: boat → pier → conuco rotation by work session; a ripe crop turns the next work session into harvest (priority); bad weather keeps the worker sheltered under the cabin eave with lantern and nets; short and long breaks rest on the dock; timer reset rows the boat back to the dock instead of teleporting; pausing freezes rowing, bites, watering and harvest; resetting never destroys a ripe crop.
 - [x] Dynamic wake: expanding ripple rings reused from the rain rings, spawned along the path the boat passed and fading out (no static hull strokes).
-- [x] Seasonal multi-day conuco next to the cabin: 8 crops (maíz, auyama, caraota, ají dulce, yuca + plátano/topocho, ñame, girasol) in bimonthly pools rotating day by day; crop locked per cycle and persisted in localStorage (`{ crop, stage, plantedDay, lastGrowDay, lastCrop }`); conuco work sows or advances one stage per city day (sow/tend farmer, watering), harvest work picks the ripe crop into a produce-coloured basket and clears the bed; wet/dry soil tone; `sceneActivities` setting and localized HUD activity chip (`activity.conuco` included).
+- [x] Seasonal multi-day conuco next to the cabin: 8 crops (maíz, auyama, caraota, ají dulce, yuca + plátano/topocho, ñame, girasol) in bimonthly pools rotating day by day; crop locked per cycle and persisted in localStorage (`{ crop, stage, plantedDay, lastGrowDay, lastCrop }`); conuco work sows or advances one stage per city day (sow/tend farmer, watering), harvest work picks the ripe crop into a produce-coloured basket and clears the bed; wet/dry soil tone; `sceneActivities` setting (no HUD activity chip; work-count chip only during work; wide layout stacks timer text above the play/reset controls with a taller bottom strip).
 - [ ] Remaining living scene: ducks, heron, butterflies/dragonfly, capybara, flickering TV, water lilies, fireworks reflection.
 - [x] Trees by species (samán/ceiba/cují/araguaney) with cel-shaded template by size and Mar–Apr blooming (partial Feb/May); palms/chaguaramos.
 - [ ] Hi-bit details: polish canopy shading, cloud/tree reflections, cloud layout, quality/performance options on slow phones (lower fps or logical resolution).
@@ -44,7 +44,7 @@ Status as of 2026-12-27. Reference: `../clima-pomodoro` (desktop).
 - [ ] “Install app” button/prompt (`beforeinstallprompt`) and iOS guide (Share → Add to Home Screen).
 - [ ] New SW version prompt (“Update”) and controlled reload.
 - [ ] Export/import settings (JSON) and reset location only.
-- [x] Scene activities setting (Settings → Scene) and localized HUD activity chip for the pomodoro-driven scene actions.
+- [x] Scene activities setting (Settings → Scene) for the pomodoro-driven scene actions; no HUD activity chip (work-count chip only during work; wide layout stacks timer text above play/reset controls).
 - [x] Language setting: English and Spanish UI (weather labels and dates too), default `auto` = browser language with English fallback; `<select>` in Settings; tests assert en/es key parity.
 - [ ] Units: optional °F; 12/24 h clock already exists in config (add a control in the dialog if desired).
 - [ ] Weather detail screen (feels-like temp, wind, rain prob.) and moon phase.
