@@ -10,6 +10,7 @@ import {
   formatCityDate, shouldRelocate,
 } from "./weather.js";
 import { PomodoroTimer } from "./pomodoro.js";
+import { gardenAfterWork, emptyGarden } from "./conuco.js";
 import { SceneRenderer, sceneCanvasSize, layoutModeFor, pomodoroActivity } from "./scene.js";
 import { makeTranslator, resolveLanguage } from "./i18n.js";
 
@@ -47,7 +48,7 @@ let config = loadConfig();
 let weatherState = null;
 let renderer = null;
 let timer = null;
-let garden = loadGarden(); // persistent conuco: work sessions since last harvest
+let garden = loadGarden(); // persistent conuco: crop, stage 0..4, planted/last grow day
 let previewPseudo = null;
 let scrubbing = false;
 let pendingLocation; // undefined = no change; object = chosen in the dialog
@@ -830,7 +831,7 @@ function bindSettings() {
     config = defaultConfig();
     timer.setConfig(config);
     timer.reset();
-    garden = saveGarden({ sessions: 0 });
+    garden = saveGarden(emptyGarden());
     closeSettings();
     setOnboardingVisible(true);
     applyLanguage();
@@ -933,7 +934,8 @@ function attachPomodoro(ctx, nowMs) {
     completedWork: timer ? timer.completedWork : 0,
     progress: timer ? timer.progressAt(nowMs) : 0,
     duration: timer ? timer.duration : 0,
-    sessions: garden.sessions,
+    stage: garden.stage,
+    crop: garden.crop,
     longBreakInterval: timer ? timer.config.longBreakInterval : (config.longBreakInterval || 4),
   };
   return ctx;
@@ -1204,15 +1206,45 @@ function scheduleFitRenderer() {
 }
 
 // ------------------------------------------------------------- frame loop
-// Resets the pomodoro; if it happened during a long break, the harvest is
-// skipped and the conuco starts a new cycle.
+// Resets the pomodoro. The conuco is preserved (a ripe crop stays ready to
+// harvest in the next harvest work session).
 function resetPomodoro() {
   if (!timer || !timer.active) return;
-  if (timer.mode === "longBreak") garden = saveGarden({ sessions: 0 });
   timer.reset();
   previewPseudo = null;
   scrubbing = false;
   updateLabelsNow();
+}
+
+// Local date of the city clock for the conuco day gate.
+function cityDateInfo(nowMs) {
+  const nowP = weatherState ? cityNowPseudo(weatherState, nowMs) : nowMs;
+  const p = pseudoParts(nowP);
+  return {
+    year: p.year, month: p.month, day: p.day,
+    dateKey: `${p.year}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`,
+  };
+}
+
+// A work session just ended: the finished session's activity decides the
+// conuco (conuco sows/tends once per day; harvest clears the ripe crop).
+function updateGardenAfterWork(nowMs) {
+  if (!weatherState) return;
+  const doneIndex = Math.max(0, timer.completedWork - 1); // session that ended
+  const ctx = buildRenderContext(weatherState, null, nowMs, lang);
+  const finished = {
+    enabled: config.sceneActivities !== false,
+    active: true, mode: "work", paused: false, running: true,
+    completedWork: doneIndex,
+    stage: garden.stage,
+    crop: garden.crop,
+    progress: 1,
+    duration: timer.duration,
+  };
+  const activity = pomodoroActivity(finished, ctx.cond);
+  if (!activity) return;
+  const next = gardenAfterWork(garden, { activity, ...cityDateInfo(nowMs) });
+  garden = saveGarden(next);
 }
 
 // Idempotent pomodoro tick: called from the rAF loop and from an interval
@@ -1220,16 +1252,7 @@ function resetPomodoro() {
 function tickPomodoro(nowMs) {
   const alert = timer.tick(nowMs);
   if (alert) {
-    if (alert.kind === "work_finished") {
-      // One more grown conuco session; a long break starts with a ripe crop.
-      const interval = Math.max(1, Number(timer.config.longBreakInterval) || 4);
-      let sessions = garden.sessions + 1;
-      if (alert.nextMode === "longBreak") sessions = Math.max(sessions, interval);
-      garden = saveGarden({ sessions });
-    } else if (alert.finishedMode === "longBreak") {
-      // Harvest finished (or skipped): fresh soil for the next cycle.
-      garden = saveGarden({ sessions: 0 });
-    }
+    if (alert.kind === "work_finished") updateGardenAfterWork(nowMs);
     handleAlert(alert.kind);
   }
 }

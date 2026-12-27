@@ -12,14 +12,15 @@
 //    lunar halo/veil/eclipse, crepuscular rays, heat lightning, sun shower,
 //    fish jump, wind gusts, fog opening, snow accumulation, garland, bats,
 //    V flock, araguaney petals
-//  - pomodoro activities: fisherman on the boat/pier, weather shelter under
-//    the cabin eave, dock rest during breaks and a persistent conuco harvested
-//    on long breaks; dynamic ripple-ring wake along the boat's path
+//  - pomodoro work faenas: boat, pier, conuco (sow/tend), harvest (ripe crop)
+//    and weather shelter under the cabin eave; breaks rest on the dock;
+//    dynamic ripple-ring wake along the boat's path
 //  - smooth weather and time transitions (never jumps; clouds enter from the edge)
 // Rule: NEVER mutate the base palettes.
 
 import { buildPalettes, PALETTE_NAMES, PALETTE_KEYS, UNADJUSTED_KEYS, mix } from "./palettes.js";
 import { pseudoParts } from "./weather.js";
+import { CROP_IDS, MAX_STAGE, cropForDay } from "./conuco.js";
 
 export const VIEW_W = 240;
 export const VIEW_H = 520;      // default portrait canvas (~9:19.5)
@@ -107,35 +108,38 @@ const FISHING_SPOTS = [
   { id: "dock",   x: 99,  depth: 0.30 },
 ];
 
-// Deterministic spot rotation per work session: boat sessions (even work
-// indexes) visit every spot before repeating (step 5 is coprime with 6).
+// Classic-logical plant positions per crop on the conuco bed (x 158.7..172.4).
+const CROP_LAYOUT = {
+  maiz: [160.4, 163.6, 166.8, 170.0],
+  auyama: [161.0, 165.3, 169.6],
+  caraota: [160.4, 163.6, 166.8, 170.0],
+  aji: [160.4, 163.6, 166.8, 170.0],
+  yuca: [161.1, 165.4, 169.7],
+  platano: [161.6, 168.0],
+  name: [161.2, 165.5, 169.8],
+  girasol: [161.1, 165.4, 169.7],
+};
+
+// Deterministic spot rotation for boat work sessions (work indexes 0, 3, 6…):
+// each boat session visits every spot before repeating (5 is coprime with 6).
 export function pomodoroSpot(workIndex) {
-  const n = Math.max(0, Math.floor((Number(workIndex) || 0) / 2));
+  const n = Math.max(0, Math.floor((Number(workIndex) || 0) / 3));
   return FISHING_SPOTS[(n * 5) % FISHING_SPOTS.length];
 }
 
 // Scene activity tied to the pomodoro state:
-//  - work (lake OK): boat on even sessions, pier on odd sessions (alternating)
 //  - work (bad weather): sheltered under the cabin eave (lantern + nets)
-//  - long break: harvest the conuco if it has grown, else rest on the dock
-//  - short break: rest on the dock
+//  - work (ripe conuco): harvest (takes priority over the rotation)
+//  - work (lake OK): boat -> pier -> conuco rotating by completedWork % 3
+//  - breaks (short and long): rest on the dock
 // Returns null when the timer is inactive or scene activities are disabled.
 export function pomodoroActivity(pomo, cond) {
   if (!pomo || !pomo.enabled || !pomo.active) return null;
-  if (pomo.mode === "work") {
-    if (!lakeWeatherOk(cond)) return "shelter";
-    return (Number(pomo.completedWork) || 0) % 2 === 0 ? "boat" : "pier";
-  }
-  if (pomo.mode === "longBreak") return (Number(pomo.sessions) || 0) > 0 ? "harvest" : "rest";
-  return "rest";
-}
-
-// Conuco growth stage 0..3 (bare, sprouts, green stalks, golden ripe) from
-// the number of completed work sessions in the current cycle.
-export function gardenStage(sessions, interval) {
-  const n = Math.max(1, Math.round(Number(interval) || 4));
-  const done = Math.max(0, Number(sessions) || 0);
-  return Math.min(3, Math.floor((done / n) * 4 + 1e-9));
+  if (pomo.mode !== "work") return "rest";
+  if (!lakeWeatherOk(cond)) return "shelter";
+  if ((Number(pomo.stage) || 0) >= MAX_STAGE) return "harvest";
+  const idx = ((Number(pomo.completedWork) || 0) % 3 + 3) % 3;
+  return idx === 0 ? "boat" : idx === 1 ? "pier" : "conuco";
 }
 
 // Ambient events (port of the desktop ambient.py): deterministic windows
@@ -2588,7 +2592,7 @@ export class SceneRenderer {
     const X = (v) => Math.round(this.tx(v));
     const completed = Math.max(0, Math.floor(Number(pomo.completedWork) || 0));
     const pierClassic = fishing
-      ? [119, 124, 121, 126][Math.floor(completed / 2) % 4]
+      ? [119, 124, 121, 126][Math.floor(completed / 3) % 4]
       : [121, 124, 119, 126][completed % 4];
     const cx = X(pierClassic);
     const paused = !!(pomo && pomo.paused);
@@ -2696,10 +2700,10 @@ export class SceneRenderer {
     this._drawLampGlow(lx, ly, pal.house_window_lit);
   }
 
-  // Conuco plot next to the cabin: persistent growth stages tied to completed
-  // work sessions, harvested during the long break.
+  // Conuco plot next to the cabin: seasonal crop, multi-day growth stages
+  // (0 bare .. 4 ripe), conuco work faena (sow/tend) and harvest work faena.
   _drawGarden() {
-    const { pal, pomo, cond, t } = this.cur;
+    const { pal, pomo, cond, t, now } = this.cur;
     if (!pomo || !pomo.enabled) return;
     const S = this.S, W = this.W, HOR = this.HOR;
     const X = (v) => Math.round(this.tx(v));
@@ -2709,14 +2713,23 @@ export class SceneRenderer {
     const bedRows = Math.max(2, Math.round(1.8 * S));
     const activity = pomodoroActivity(pomo, cond);
     const harvesting = activity === "harvest";
-    const sessions = Math.max(0, Number(pomo.sessions) || 0);
-    const interval = Math.max(1, Number(pomo.longBreakInterval) || 4);
-    const stage = gardenStage(sessions, interval);
-    const hProg = harvesting ? clamp(Number(pomo.progress) || 0, 0, 1) : 0;
+    const working = activity === "conuco";
+    const paused = !!pomo.paused;
+    const prog = clamp(Number(pomo.progress) || 0, 0, 1);
+    const stage = clamp(Math.round(Number(pomo.stage) || 0), 0, MAX_STAGE);
+    const pp = pseudoParts(now);
+    const month = pp.month;
+    const crop = CROP_IDS.includes(pomo.crop)
+      ? pomo.crop
+      : (stage > 0 || harvesting ? cropForDay(pp.year, pp.month, pp.day) : null);
 
-    const soil = lin2(pal.house_trim, 0.55, pal.band, 0.45);
+    // Soil tones: darker/humid in the rainy months, drier in verano.
+    const rainy = month >= 5 && month <= 10;
+    const soil = rainy
+      ? lin2(pal.house_trim, 0.48, pal.band, 0.52)
+      : lin2(pal.house_trim, 0.64, pal.band, 0.36);
     const soilDk = mul(soil, 0.70);
-    const soilHi = lin2(pal.house_trim, 0.74, pal.sky_hor, 0.26);
+    const soilHi = lin2(pal.house_trim, rainy ? 0.70 : 0.80, pal.sky_hor, rainy ? 0.30 : 0.20);
     // Terrace bed sitting on the shoreline: 3 flat tones with furrow marks.
     const furrow = Math.max(2, Math.round(2.0 * S));
     for (let x = x0; x <= x1; x++) {
@@ -2737,68 +2750,392 @@ export class SceneRenderer {
       if (sx >= 0 && sx < W) this._rect(sx, yb - bedRows - stakeH + 2, sx, yb - 1, stakeC);
     }
 
-    const topY = yb - bedRows + 1; // top soil row; plants grow above it
-    const greenDk = lin2(pal.tree_dark, 0.68, pal.tree_mid, 0.32);
-    const greenMid = pal.tree_mid;
-    const greenHi = lin2(pal.tree_light, 0.72, pal.sun_body, 0.28);
+    const topY = yb - bedRows + 1; // top soil row
+    const sy = topY - 1;           // first row above the soil (plant base)
+    const U = (k) => Math.max(1, Math.round(k * S));
+
+    // Palette-derived crop colours (flat tones, no dithering).
+    const gDk = lin2(pal.tree_dark, 0.68, pal.tree_mid, 0.32);
+    const gMid = pal.tree_mid;
+    const gHi = lin2(pal.tree_light, 0.72, pal.sun_body, 0.28);
     const gold = pal.sun_body, goldHi = pal.sun_core;
-    const plantClassic = [160.5, 163.7, 166.9, 170.1];
-    const nPlants = plantClassic.length;
-    const harvestAt = plantClassic.map((_, i) => 0.10 + i * 0.16);
-    let harvested = 0;
-    for (let i = 0; i < nPlants; i++) {
-      const px = X(plantClassic[i]);
-      if (px < 0 || px >= W) continue;
-      const gone = harvesting && hProg >= harvestAt[i];
-      if (gone) {
-        harvested++;
-        this._p(px, topY - 1, soilDk);
-        continue;
-      }
-      if (stage <= 0 && !harvesting) continue;
-      const st = harvesting ? 3 : stage;
-      const sway = Math.round(Math.sin(t * 1.15 + i * 1.3) * 0.25 * S);
-      const fx = px + sway;
-      if (st === 1) {
-        const h = Math.max(1, Math.round(1.4 * S));
-        for (let k = 0; k < h; k++) this._p(fx, topY - 1 - k, greenDk);
-        this._p(fx - 1, topY - h, greenHi);
-        this._p(fx + 1, topY - h - (S >= 1.6 ? 1 : 0), greenHi);
-        if (S >= 1.8) this._p(fx + 1, topY - h + 1, greenMid);
-      } else if (st === 2 || st === 3) {
-        const ripe = st === 3;
-        const h = Math.max(3, Math.round((ripe ? 4.8 : 3.7) * S));
-        const stalkTop = topY - h;
-        const goldFrom = ripe ? Math.round(h * 0.62) : h; // top turns golden when ripe
-        for (let k = 0; k < h; k++) {
-          const yy = topY - 1 - k;
-          this._p(fx, yy, k >= goldFrom ? (k === h - 1 ? goldHi : gold) : (k % 2 ? greenDk : greenMid));
+    const earth = lin2(pal.house_trim, 0.46, pal.band, 0.54);
+    const cream = lin2(pal.house_trim, 0.82, pal.cloud_top, 0.18);
+    const orange = lin2(pal.sun_body, 0.50, [232, 122, 50], 0.50);
+    const orangeHi = lin2(pal.sun_core, 0.50, [255, 178, 86], 0.50);
+    const redP = [224, 74, 58];
+    const redHi = lin2(pal.sun_core, 0.55, redP, 0.45);
+    const tutorC = lin2(pal.house_trim, 0.62, pal.band, 0.38);
+    const dropC = lin2(pal.water_light, 0.72, pal.cloud_top, 0.28);
+    const woodDark = lin2(pal.house_trim, 0.50, pal.band, 0.50);
+
+    const produceCols = {
+      maiz: [goldHi, gold],
+      auyama: [orangeHi, orange],
+      caraota: [cream, earth],
+      aji: [redP, goldHi],
+      yuca: [cream, earth],
+      platano: [lin2(gold, 0.55, gHi, 0.45), gold],
+      name: [cream, earth],
+      girasol: [earth, gold],
+    };
+
+    // Shared plant building blocks.
+    const sprout = (fx, tall = 1) => {
+      const h = Math.max(1, Math.round(1.4 * S * tall));
+      for (let k = 0; k < h; k++) this._p(fx, sy - k, gDk);
+      this._p(fx - 1, sy - h, gHi);
+      this._p(fx + 1, sy - h - (S >= 1.6 ? 1 : 0), gHi);
+      if (S >= 1.8) this._p(fx + 1, sy - h + 1, gMid);
+    };
+    const bush = (fx, w, h, seed = 0) => {
+      for (let r = 0; r < h; r++) {
+        const half = r >= h - 1 ? Math.max(0, w - 1) : w;
+        for (let dx = -half; dx <= half; dx++) {
+          let col;
+          if (r === 0) col = gDk;
+          else if (r >= h - 1) col = ((dx + r + seed) & 1) ? gHi : gMid;
+          else col = ((dx + r + seed) & 1) ? gMid : gDk;
+          this._p(fx + dx, sy - r, col);
         }
-        // Leaves alternating sides along the lower/middle stalk.
+      }
+    };
+    const starLeaf = (cx, cy, r, colA, colB) => {
+      this._p(cx, cy, colA);
+      for (let k = 1; k <= r; k++) {
+        this._p(cx - k, cy + (k > 1 ? -1 : 0), colB);
+        this._p(cx + k, cy + (k > 1 ? -1 : 0), colB);
+      }
+      this._p(cx, cy - r, colA);
+      if (r >= 2) {
+        this._p(cx - 1, cy - 1, colB);
+        this._p(cx + 1, cy - 1, colB);
+      }
+    };
+
+    const drawPlant = (id, fx, st, idx) => {
+      if (st <= 0) return;
+      if (id === "maiz") {
+        if (st === 1) { sprout(fx); return; }
+        const h = Math.max(3, Math.round((st === 2 ? 2.7 : st === 3 ? 3.9 : 4.8) * S));
+        const stalkTop = sy - h + 1;
+        const goldFrom = st === 4 ? Math.round(h * 0.62) : h;
+        for (let k = 0; k < h; k++) {
+          const yy = sy - k;
+          this._p(fx, yy, k >= goldFrom ? (k === h - 1 ? goldHi : gold) : (k & 1 ? gDk : gMid));
+        }
         const leafStep = Math.max(2, Math.round(1.3 * S));
         let side = -1;
         for (let k = 1; k < Math.min(h - 1, goldFrom); k += leafStep) {
-          const ly = topY - 1 - k;
-          this._p(fx + side, ly, side < 0 ? greenHi : greenMid);
-          if (S >= 1.6) this._p(fx + side * 2, ly - 1, side < 0 ? greenMid : greenHi);
+          const ly = sy - k;
+          this._p(fx + side, ly, side < 0 ? gHi : gMid);
+          if (S >= 1.6) this._p(fx + side * 2, ly - 1, side < 0 ? gMid : gHi);
+          if (S >= 2.2) this._p(fx + side * 3, ly - 1, gMid);
           side = -side;
         }
-        if (ripe) {
-          this._p(fx, stalkTop, goldHi);
-          this._p(fx - 1, stalkTop + 1, gold);
-          this._p(fx + 1, stalkTop + 1, gold);
-          const cobY = topY - Math.round(h * 0.42);
+        if ((st === 3 || st === 4) && S >= 1.8) {
+          this._p(fx - 1, stalkTop + 1, gHi);
+          this._p(fx + 1, stalkTop + 1, gHi);
+        }
+        if (st === 4) {
+          this._p(fx, stalkTop - 1, goldHi);
+          this._p(fx - 1, stalkTop, gold);
+          this._p(fx + 1, stalkTop, gold);
+          const cobY = sy - Math.round(h * 0.42);
           this._p(fx + 1, cobY, goldHi);
-          if (S >= 1.8) this._p(fx + 1, cobY + 1, gold);
+          if (S >= 1.6) this._p(fx + 1, cobY + 1, gold);
+        }
+        return;
+      }
+      if (id === "auyama") {
+        if (st === 1) { sprout(fx); return; }
+        const w = st === 2 ? Math.max(1, U(1.0)) : st === 3 ? Math.max(2, U(1.7)) : Math.max(2, U(2.2));
+        const rows = st === 2 ? 1 : st === 3 ? Math.max(2, U(1.3)) : Math.max(2, U(1.6));
+        const lift = st === 4 ? 1 : 0;
+        for (let r = 0; r < rows; r++) {
+          const half = r >= rows - 1 ? Math.max(1, w - 1) : w;
+          for (let dx = -half; dx <= half; dx++) {
+            let col;
+            if (r === 0) col = gDk;
+            else if (r >= rows - 1) col = ((dx + r + idx) & 1) ? gHi : gMid;
+            else col = ((dx + r) & 1) ? gMid : gDk;
+            this._p(fx + dx, sy - lift - r, col);
+          }
+        }
+        if (st === 2) {
+          this._p(fx - w - 1, sy, gMid);
+          this._p(fx + w + 1, sy - 1, gDk);
+        }
+        if (st === 3) this._p(fx + Math.max(1, w - 1), sy - rows, goldHi);
+        if (st === 4) {
+          // Big orange pumpkin resting on the soil under the leaves.
+          const row1 = topY - 2, row2 = topY - 1;
+          this._p(fx - 1, row2, orange);
+          this._p(fx, row2, orange);
+          this._p(fx + 1, row2, orange);
+          this._p(fx - 1, row1, orangeHi);
+          this._p(fx, row1, orange);
+          this._p(fx + 1, row1, orange);
+          this._p(fx, row1 - 1, gDk);
+          if (S >= 1.8) {
+            this._p(fx - 2, row1, orange);
+            this._p(fx - 2, row2, orange);
+            this._p(fx + 2, row1, orange);
+            this._p(fx + 2, row2, orange);
+          }
+          if (idx % 2 === 0) this._p(fx + w + 1, sy - 2, gHi);
+        }
+        return;
+      }
+      if (id === "caraota" || id === "aji") {
+        if (st === 1) { sprout(fx); return; }
+        const h = Math.max(2, Math.round((st === 2 ? 2.2 : st === 3 ? 3.0 : 3.4) * S));
+        bush(fx, 1, h, idx);
+        const top = sy - h + 1;
+        if (id === "caraota") {
+          if (st === 3) {
+            this._p(fx - 1, top + 1, cream);
+            this._p(fx + 1, top, cream);
+            if (S >= 1.8) this._p(fx + 1, top - 1, goldHi);
+          } else if (st === 4) {
+            // Hanging pods around the bush.
+            this._p(fx - 1, top + 1, cream);
+            this._p(fx - 1, top + 2, cream);
+            this._p(fx + 1, top + 2, cream);
+            this._p(fx + 1, top + 3, gold);
+            this._p(fx - 1, sy - 1, earth);
+            if (S >= 1.8) this._p(fx + 2, top + 2, cream);
+          }
+        } else {
+          if (st === 3) {
+            this._p(fx - 1, top + 1, cream);
+            this._p(fx + 1, top, cream);
+          } else if (st === 4) {
+            this._p(fx - 1, top + 1, redP);
+            this._p(fx + 1, top + 2, goldHi);
+            this._p(fx - 1, sy - 2, goldHi);
+            this._p(fx + 1, sy - 3, redP);
+            if (S >= 1.8) this._p(fx, top + 1, redHi);
+          }
+        }
+        return;
+      }
+      if (id === "yuca") {
+        const stemH = Math.max(1, Math.round([0, 1.5, 2.8, 4.1, 5.0][st] * S));
+        const stemC = st === 1 ? earth : lin2(tutorC, 0.55, gDk, 0.45);
+        for (let k = 0; k < stemH; k++) this._p(fx, sy - k, stemC);
+        const top = sy - stemH + 1;
+        if (st === 1) {
+          this._p(fx - 1, top, gHi);
+          this._p(fx + 1, top, gHi);
+          this._p(fx, top - 1, gMid);
+        } else {
+          const sr = st >= 3 ? 2 : 1;
+          starLeaf(fx, top - 1, sr, gHi, gMid);
+          if (st >= 3) {
+            const by = sy - Math.round(stemH * 0.55);
+            this._p(fx + 1, by, stemC);
+            starLeaf(fx + 2, by - 1, 1, gMid, gHi);
+          }
+          if (st === 4) {
+            // Tubers peeking out at the base.
+            this._p(fx - 1, sy, cream);
+            this._p(fx + 1, sy, earth);
+            this._p(fx - 1, sy - 1, cream);
+            if (S >= 1.8) this._p(fx + 2, sy, cream);
+          }
+        }
+        return;
+      }
+      if (id === "platano") {
+        const stemH = Math.max(1, Math.round([0, 1.4, 2.0, 3.0, 3.9][st] * S));
+        for (let k = 0; k < stemH; k++) {
+          this._p(fx, sy - k, k < Math.ceil(stemH / 2) ? gDk : gMid);
+          if (st >= 3 && S >= 2.0 && k > 0) this._p(fx + 1, sy - k, gDk);
+        }
+        const top = sy - stemH + 1;
+        const frond = (side, len, lift) => {
+          for (let k = 1; k <= len; k++) {
+            const yy = top - lift + (k >= len ? 1 : 0);
+            this._p(fx + side * k, yy, k === len ? gDk : (k >= len - 1 ? gHi : gMid));
+            if (S >= 2.0) this._p(fx + side * k, yy + 1, gDk);
+          }
+        };
+        if (st === 1) {
+          this._p(fx - 1, top, gHi);
+          this._p(fx + 1, top, gHi);
+          this._p(fx, top - 1, gMid);
+        } else if (st === 2) {
+          frond(-1, Math.max(2, U(1.6)), 1);
+          frond(1, Math.max(2, U(1.6)), 1);
+        } else {
+          const l1 = Math.max(2, U(st === 3 ? 2.2 : 2.8));
+          const l2 = Math.max(2, U(1.5));
+          frond(-1, l1, 2);
+          frond(1, l1, 2);
+          frond(-1, l2, 0);
+          frond(1, l2, 0);
+          if (st === 4) {
+            frond(-1, Math.max(2, U(1.1)), -1);
+            // Hanging bunch of bananas on the right side.
+            const by = top + Math.max(1, U(0.8));
+            this._p(fx + 1, by, gold);
+            this._p(fx + 2, by, lin2(gold, 0.55, gHi, 0.45));
+            this._p(fx + 2, by + 1, gold);
+            this._p(fx + 1, by + 1, gDk);
+            if (S >= 1.8) this._p(fx + 2, by + 2, goldHi);
+          }
+        }
+        return;
+      }
+      if (id === "name") {
+        if (st === 1) {
+          for (let k = 0; k < Math.max(1, Math.round(1.2 * S)); k++) this._p(fx, sy - k, gDk);
+          this._p(fx - 1, sy - 1, gHi);
+          this._p(fx - 1, sy - 2, gMid);
+          this._p(fx + 1, sy - 2, gHi);
+          return;
+        }
+        const tutorH = Math.max(2, Math.round([0, 0, 2.6, 3.8, 4.6][st] * S));
+        for (let k = 0; k < tutorH; k++) this._p(fx, sy - k, tutorC);
+        const top = sy - tutorH + 1;
+        // Vine winding around the tutor + heart leaves alternating sides.
+        for (let k = 1; k < tutorH; k += Math.max(2, Math.round(1.4 * S))) {
+          const side = (k & 1) ? 1 : -1;
+          const yy = sy - k;
+          this._p(fx + side, yy, gMid);
+          this._p(fx + side, yy - 1, gHi);
+          if (S >= 1.8) this._p(fx + side * 2, yy, gMid);
+        }
+        const leaf = (side, yy) => {
+          this._p(fx + side, yy, gHi);
+          this._p(fx + side * 2, yy, gMid);
+          this._p(fx + side, yy + 1, gMid);
+        };
+        leaf(-1, top + 1);
+        leaf(1, top + Math.max(1, Math.round(1.2 * S)));
+        if (st >= 3) {
+          leaf(1, top);
+          leaf(-1, top + Math.max(2, Math.round(1.8 * S)));
+        }
+        if (st === 4) {
+          leaf(-1, top - 1);
+          leaf(1, top + Math.max(2, Math.round(2.2 * S)));
+          // Tuber shoulders at the base.
+          this._p(fx - 1, sy, cream);
+          this._p(fx + 1, sy, earth);
+          this._p(fx - 1, sy - 1, earth);
+        }
+        return;
+      }
+      if (id === "girasol") {
+        if (st === 1) { sprout(fx); return; }
+        const h = Math.max(3, Math.round((st === 2 ? 3.0 : st === 3 ? 4.6 : 5.6) * S));
+        for (let k = 0; k < h; k++) this._p(fx, sy - k, (k & 1) ? gDk : gMid);
+        const top = sy - h + 1;
+        const leafStep = Math.max(2, Math.round(1.5 * S));
+        let side = -1;
+        const leafLimit = st === 4 ? h - 3 : h - 1;
+        for (let k = 2; k < leafLimit; k += leafStep) {
+          const ly = sy - k;
+          this._p(fx + side, ly, side < 0 ? gHi : gMid);
+          if (S >= 1.6) this._p(fx + side * 2, ly, side < 0 ? gMid : gHi);
+          side = -side;
+        }
+        if (st === 2) {
+          this._p(fx, top - 1, gHi);
+        } else if (st === 3) {
+          this._p(fx, top - 1, gMid);
+          this._p(fx, top - 2, gHi);
+          this._p(fx + 1, top - 1, goldHi);
+        } else {
+          // Big yellow sunflower head: golden petals around a dark seed disc.
+          const hy = top - 2;
+          this._p(fx - 1, hy - 1, gold);
+          this._p(fx, hy - 1, goldHi);
+          this._p(fx + 1, hy - 1, gold);
+          this._p(fx - 2, hy, gold);
+          this._p(fx - 1, hy, earth);
+          this._p(fx, hy, earth);
+          this._p(fx + 1, hy, earth);
+          this._p(fx + 2, hy, gold);
+          this._p(fx - 1, hy + 1, gold);
+          this._p(fx + 1, hy + 1, gold);
+          if (S >= 1.8) {
+            this._p(fx, hy - 2, goldHi);
+            this._p(fx - 2, hy - 1, goldHi);
+            this._p(fx + 2, hy - 1, goldHi);
+          }
+        }
+        return;
+      }
+    };
+
+    // Draw the crop plants (or the bare bed while sowing).
+    const baseXs = CROP_LAYOUT[crop] || CROP_LAYOUT.maiz;
+    const nPlants = baseXs.length;
+    const harvestStart = 0.10;
+    const harvestStep = nPlants > 1 ? 0.50 / nPlants : 0.50;
+    const harvestAt = baseXs.map((_, i) => harvestStart + i * harvestStep);
+    let harvested = 0;
+    if (crop && (stage > 0 || harvesting)) {
+      for (let i = 0; i < nPlants; i++) {
+        const px = X(baseXs[i]);
+        if (px < 0 || px >= W) continue;
+        if (harvesting && prog >= harvestAt[i]) {
+          harvested++;
+          this._p(px, sy, soilDk); // stubble
+          continue;
+        }
+        const sway = Math.round(Math.sin(t * 1.15 + i * 1.3) * 0.22 * S);
+        drawPlant(crop, px + sway, harvesting ? MAX_STAGE : stage, i);
+      }
+    }
+
+    // Conuco work faena: farmer walks the bed sowing or watering/tending.
+    if (working) {
+      const walk = this._boatEase(prog);
+      const fx = X(159.2 + walk * 12.2);
+      const fCol = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
+      const hatCol = lin2(pal.sun_body, 0.78, pal.band, 0.22);
+      this._drawFarmerAt(fx, HOR, fCol, hatCol);
+      if (stage <= 0) {
+        // Sowing: seeds already dropped behind him + a couple falling.
+        for (let k = 0; k < 12; k++) {
+          const sxC = 159.6 + k * 1.05;
+          if (sxC > 159.2 + walk * 12.0) break;
+          this._p(X(sxC), topY, (k & 1) ? cream : goldHi);
+        }
+        if (!paused) {
+          for (let k = 0; k < 2; k++) {
+            const ph = ((t * 1.6 + k * 0.45) % 1);
+            const dx = Math.round(fx + (2 + ph * 1.2) * S);
+            const dy = Math.round(sy - (2.4 - ph * 2.4) * S);
+            if (dx >= x0 && dx <= x1) this._p(dx, dy, goldHi);
+          }
+        }
+      } else {
+        // Watering can + droplets falling onto the bed.
+        const cxw = fx + Math.max(1, Math.round(2.2 * S));
+        const cyw = HOR - Math.max(2, Math.round(4.0 * S));
+        this._rect(cxw, cyw, cxw + Math.max(1, Math.round(1.2 * S)), cyw + 1, woodDark);
+        const spoutX = cxw + Math.max(2, Math.round(2.6 * S));
+        this._line(cxw + 1, cyw + 1, spoutX, cyw + Math.max(1, Math.round(1.2 * S)), woodDark);
+        if (!paused) {
+          for (let k = 0; k < 3; k++) {
+            const ph = ((t * 1.8 + k * 0.34) % 1);
+            const dx = Math.round(spoutX + (k - 1) * 0.5 * S + ph * 0.5 * S);
+            const dy = Math.round(cyw + 1 + ph * Math.max(2, Math.round(2.6 * S)));
+            if (dx >= x0 && dx <= x1) this._p(dx, dy, dropC);
+          }
         }
       }
     }
 
+    // Harvest work faena: farmer picks ripe plants; basket fills with produce.
     if (harvesting) {
-      // Farmer walks along the bed picking the ripe plants, then waits by the
-      // basket next to the plot.
-      const walk = clamp(hProg / 0.66, 0, 1);
-      const fx = X(159.2 + walk * 12.2);
+      const walk = clamp(prog / 0.70, 0, 1);
+      const fx = X(159.2 + this._boatEase(walk) * 12.2);
       const fCol = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
       const hatCol = lin2(pal.sun_body, 0.78, pal.band, 0.22);
       this._drawFarmerAt(fx, HOR, fCol, hatCol);
@@ -2810,9 +3147,12 @@ export class SceneRenderer {
       const byk = HOR - 1;
       this._rect(bxk - bw, byk - bh + 1, bxk + bw, byk, bkCol);
       this._rect(bxk - bw, byk, bxk + bw, byk, bkDk);
+      const pcols = produceCols[crop] || [goldHi, gold];
       for (let i = 0; i < harvested; i++) {
-        const cxp = bxk - bw + 1 + i * Math.max(1, Math.round((bw * 2 - 1) / Math.max(1, nPlants - 1)));
-        this._p(cxp, byk - bh, goldHi);
+        const span = Math.max(1, bw * 2 - 1);
+        const cxp = bxk - bw + 1 + Math.round((i * span) / Math.max(1, nPlants));
+        this._p(cxp, byk - bh, pcols[i & 1]);
+        if (S >= 1.9 && i === harvested - 1) this._p(cxp, byk - bh - 1, pcols[0]);
       }
     }
   }

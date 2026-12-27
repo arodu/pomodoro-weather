@@ -19,7 +19,7 @@ import {
 import { buildPalettes, blendPal, PALETTE_NAMES, PALETTE_KEYS, BASE_PALETTES_HEX } from "../js/palettes.js";
 import {
   moonPhaseFraction, sceneCanvasSize, layoutModeFor,
-  lakeWeatherOk, pomodoroActivity, pomodoroSpot, gardenStage,
+  lakeWeatherOk, pomodoroActivity, pomodoroSpot,
 } from "../js/scene.js";
 import {
   SUPPORTED_LANGS, STRINGS, detectBrowserLanguage, resolveLanguage, translate, makeTranslator,
@@ -447,33 +447,52 @@ test("lake weather guard: no boat in storms, heavy rain, snow or fog", () => {
   assert.equal(lakeWeatherOk(c({ fog: 1 })), false);
   assert.equal(lakeWeatherOk(null), false);
 });
-test("pomodoro activity: boat/pier alternation, shelter, rest and harvest", () => {
+test("pomodoro activity: boat/pier/conuco rotation, harvest priority, shelter and rest", () => {
   const dry = { rain: 0, snow: 0, fog: 0, thunder: false };
   const storm = { rain: 0.8, snow: 0, fog: 0, thunder: true };
-  const base = { enabled: true, active: true, mode: "work", completedWork: 0, sessions: 0, paused: false, running: true, progress: 0.5, duration: 1500 };
+  const base = {
+    enabled: true, active: true, mode: "work", completedWork: 0, stage: 0, crop: null,
+    paused: false, running: true, progress: 0.5, duration: 1500,
+  };
   assert.equal(pomodoroActivity(null, dry), null);
   assert.equal(pomodoroActivity({ ...base, enabled: false }, dry), null);
   assert.equal(pomodoroActivity({ ...base, active: false }, dry), null);
-  assert.equal(pomodoroActivity(base, dry), "boat");
+  // Work rotation: boat -> pier -> conuco by completedWork % 3.
+  assert.equal(pomodoroActivity({ ...base, completedWork: 0 }, dry), "boat");
   assert.equal(pomodoroActivity({ ...base, completedWork: 1 }, dry), "pier");
-  assert.equal(pomodoroActivity({ ...base, completedWork: 2 }, dry), "boat");
-  assert.equal(pomodoroActivity({ ...base, completedWork: 3 }, dry), "pier");
+  assert.equal(pomodoroActivity({ ...base, completedWork: 2 }, dry), "conuco");
+  assert.equal(pomodoroActivity({ ...base, completedWork: 3 }, dry), "boat");
+  assert.equal(pomodoroActivity({ ...base, completedWork: 4 }, dry), "pier");
+  assert.equal(pomodoroActivity({ ...base, completedWork: 5 }, dry), "conuco");
+  // Bad weather shelters every work variant (no lake, no conuco, no harvest).
   assert.equal(pomodoroActivity(base, storm), "shelter");
-  assert.equal(pomodoroActivity({ ...base, mode: "break", completedWork: 1, sessions: 1 }, dry), "rest");
-  assert.equal(pomodoroActivity({ ...base, mode: "longBreak", completedWork: 4, sessions: 0 }, dry), "rest");
-  assert.equal(pomodoroActivity({ ...base, mode: "longBreak", completedWork: 4, sessions: 4 }, dry), "harvest");
+  assert.equal(pomodoroActivity({ ...base, completedWork: 2 }, storm), "shelter");
+  assert.equal(pomodoroActivity({ ...base, stage: 4, crop: "maiz" }, storm), "shelter");
+  // A ripe crop takes priority over the rotation: next work session harvests.
+  assert.equal(pomodoroActivity({ ...base, stage: 4, crop: "maiz" }, dry), "harvest");
+  assert.equal(pomodoroActivity({ ...base, completedWork: 1, stage: 4, crop: "aji" }, dry), "harvest");
+  assert.equal(pomodoroActivity({ ...base, completedWork: 2, stage: 4, crop: "yuca" }, dry), "harvest");
+  // Ripe stage during a conuco rotation slot without crop data still harvests.
+  assert.equal(pomodoroActivity({ ...base, completedWork: 5, stage: 4, crop: "girasol" }, dry), "harvest");
+  // Breaks (short and long) always rest on the dock, even with a ripe crop.
+  assert.equal(pomodoroActivity({ ...base, mode: "break" }, dry), "rest");
+  assert.equal(pomodoroActivity({ ...base, mode: "longBreak" }, dry), "rest");
+  assert.equal(pomodoroActivity({ ...base, mode: "longBreak", stage: 4, crop: "maiz" }, dry), "rest");
+  // Unripe conuco stays in the conuco slot.
+  assert.equal(pomodoroActivity({ ...base, completedWork: 2, stage: 3, crop: "maiz" }, dry), "conuco");
 });
 test("pomodoroSpot rotates through all lake spots across boat sessions", () => {
-  const ids = [0, 2, 4, 6, 8, 10].map((i) => pomodoroSpot(i).id);
+  // Boat sessions are work indexes 0, 3, 6, 9, 12, 15...
+  const ids = [0, 3, 6, 9, 12, 15].map((i) => pomodoroSpot(i).id);
   assert.equal(new Set(ids).size, 6);
   assert.equal(pomodoroSpot(0).id, "center");
-  assert.equal(pomodoroSpot(2).id, "dock");
-  assert.equal(pomodoroSpot(4).id, "pool");
-  assert.equal(pomodoroSpot(6).id, "morros");
-  assert.equal(pomodoroSpot(8).id, "shore");
-  assert.equal(pomodoroSpot(10).id, "cove");
+  assert.equal(pomodoroSpot(3).id, "dock");
+  assert.equal(pomodoroSpot(6).id, "pool");
+  assert.equal(pomodoroSpot(9).id, "morros");
+  assert.equal(pomodoroSpot(12).id, "shore");
+  assert.equal(pomodoroSpot(15).id, "cove");
   assert.deepEqual(pomodoroSpot(50), pomodoroSpot(50));
-  for (const s of ids.map((_, i) => pomodoroSpot(i * 2))) {
+  for (const s of ids.map((_, i) => pomodoroSpot(i * 3))) {
     assert.ok(s.x > 40 && s.x < 160 && s.depth > 0.2 && s.depth < 0.7);
   }
 });
@@ -549,17 +568,6 @@ test("conuco growth: sow, one stage per day, ripe at day 4, harvest clears", () 
   assert.equal(next.stage, 1);
   assert.notEqual(next.crop, crop);
 });
-test("conuco growth stages from completed work sessions", () => {
-  assert.deepEqual([0, 1, 2, 3, 4, 5].map((s) => gardenStage(s, 4)), [0, 1, 2, 3, 3, 3]);
-  assert.equal(gardenStage(0, 1), 0);
-  assert.equal(gardenStage(1, 1), 3);
-  assert.equal(gardenStage(1, 2), 2);
-  assert.equal(gardenStage(2, 2), 3);
-  assert.equal(gardenStage(6, 12), 2);
-  assert.equal(gardenStage(-3, 4), 0);
-  assert.equal(gardenStage(1, 0), 1); // invalid interval falls back to 4
-});
-
 console.log("simulated HTTP");
 const fixture = {
   utc_offset_seconds: -14400,
