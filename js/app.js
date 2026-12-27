@@ -318,13 +318,26 @@ function startGripResize(ev, grip, dir) {
   grip.addEventListener("pointercancel", up);
 }
 
+// The context menu works in the pywebview desktop host (native bridge) and in
+// the installed PWA / standalone app window (window.resizeTo, window.close).
+function contextMenuEnabled() {
+  return desktopHost || STANDALONE_PWA;
+}
+
+function contextWindowSize() {
+  if (desktopHost && desktopBounds && typeof desktopBounds.width === "number") {
+    return { w: Math.round(desktopBounds.width), h: Math.round(desktopBounds.height) };
+  }
+  return { w: Math.round(window.innerWidth || 0), h: Math.round(window.innerHeight || 0) };
+}
+
 function initContextMenu() {
   ctxMenu = document.getElementById("ctxMenu");
   if (!ctxMenu || ctxMenu.dataset.bound) return;
   ctxMenu.dataset.bound = "1";
   ctxMenu.addEventListener("click", (ev) => {
     const btn = ev.target.closest && ev.target.closest("button[data-action]");
-    if (!btn) return;
+    if (!btn || btn.disabled) return;
     ev.preventDefault();
     ev.stopPropagation();
     const action = btn.dataset.action;
@@ -342,9 +355,14 @@ function initContextMenu() {
     } else if (action === "refresh") {
       refreshWeather(true);
     } else if (action === "size") {
-      const size = Number(btn.dataset.size) || 340;
-      desktopCall("set_size", size, size).then((b) => { if (b && typeof b.width === "number") desktopBounds = b; });
+      const size = Math.max(100, Math.round(Number(btn.dataset.size) || 340));
+      if (desktopHost) {
+        desktopCall("set_size", size, size).then((b) => { if (b && typeof b.width === "number") desktopBounds = b; });
+      } else if (STANDALONE_PWA) {
+        resizeAppWindow(size, size);
+      }
     } else if (action === "ontop") {
+      if (!desktopHost) return;
       desktopCall("set_on_top", !desktopOnTop).then((b) => {
         if (b && typeof b.on_top === "boolean") desktopOnTop = b.on_top;
         syncDesktopState();
@@ -352,7 +370,9 @@ function initContextMenu() {
     } else if (action === "settings") {
       openSettings();
     } else if (action === "quit") {
-      desktopCall("quit");
+      if (desktopHost) desktopCall("quit");
+    } else if (action === "close") {
+      try { window.close(); } catch { /* not allowed */ }
     }
   });
 }
@@ -360,14 +380,31 @@ function initContextMenu() {
 function refreshContextMenu() {
   if (!ctxMenu) return;
   const toggle = document.getElementById("ctxToggleLabel");
-  if (toggle) setText(toggle, timer && timer.running ? t("ctx.pause") : t("ctx.start"));
+  if (toggle) {
+    const key = timer && timer.running ? "ctx.pause" : timer && timer.paused ? "ctx.resume" : "ctx.start";
+    setText(toggle, t(key));
+  }
+  const reset = document.getElementById("ctxResetBtn");
+  if (reset) reset.disabled = !(timer && timer.active);
+  ctxMenu.classList.toggle("ctx-pwa", !desktopHost);
   const mark = document.getElementById("ctxOnTopMark");
   if (mark) mark.style.visibility = desktopOnTop ? "visible" : "hidden";
+  const cur = contextWindowSize();
+  const sizeNow = document.getElementById("ctxSizeNow");
+  if (sizeNow) sizeNow.textContent = cur.w > 0 ? `(${cur.w} px)` : "";
+  for (const btn of ctxMenu.querySelectorAll("button[data-action='size']")) {
+    const size = Number(btn.dataset.size) || 0;
+    btn.classList.toggle("active", cur.w > 0 && Math.abs(cur.w - size) <= 2 && Math.abs(cur.h - size) <= 2);
+  }
 }
 
 function showContextMenu(x, y) {
   if (!ctxMenu) return;
   refreshContextMenu();
+  // Measure from the top-left corner: a fixed element's shrink-to-fit width
+  // depends on its `left`, and a stale position could squash the menu.
+  ctxMenu.style.left = "0px";
+  ctxMenu.style.top = "0px";
   ctxMenu.hidden = false;
   const r = ctxMenu.getBoundingClientRect();
   const vw = window.innerWidth, vh = window.innerHeight;
@@ -1033,8 +1070,12 @@ function bindGlobal() {
   window.addEventListener("resize", scheduleFitRenderer);
   if (desktopHost) {
     if (app) app.addEventListener("pointerdown", startWindowDrag);
+  }
+  if (contextMenuEnabled()) {
     window.addEventListener("contextmenu", (ev) => {
-      if (!desktopHost) return;
+      if (!contextMenuEnabled() || dialogIsOpen()) return;
+      const tgt = ev.target;
+      if (tgt && tgt.closest && tgt.closest("input, textarea, select, [contenteditable='true']")) return;
       ev.preventDefault();
       showContextMenu(ev.clientX, ev.clientY);
     });
@@ -1045,6 +1086,7 @@ function bindGlobal() {
       if (ev.key === "Escape" && ctxMenu && !ctxMenu.hidden) hideContextMenu();
     });
     window.addEventListener("blur", hideContextMenu);
+    window.addEventListener("resize", hideContextMenu);
   }
 }
 
@@ -1137,7 +1179,7 @@ function init() {
   bindSettings();
   bindHUD();
   bindGlobal();
-  if (desktopHost) initContextMenu();
+  if (contextMenuEnabled()) initContextMenu();
   window.addEventListener("pywebviewready", initDesktopBridge, { once: true });
   if (window.pywebview && window.pywebview.api) initDesktopBridge();
 

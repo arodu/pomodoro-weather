@@ -103,6 +103,7 @@ export const STRINGS = {
     "notif.native": "Native desktop notifications",
     "ctx.start": "Start pomodoro",
     "ctx.pause": "Pause pomodoro",
+    "ctx.resume": "Resume pomodoro",
     "ctx.reset": "Reset pomodoro",
     "ctx.refresh": "Update weather",
     "ctx.size": "Size",
@@ -110,6 +111,7 @@ export const STRINGS = {
     "ctx.onTop": "Always on top",
     "ctx.settings": "Settings…",
     "ctx.quit": "Quit",
+    "ctx.close": "Close window",
   },
   es: {
     "app.title": "Clima Pomodoro · Los Morros de San Juan",
@@ -204,6 +206,7 @@ export const STRINGS = {
     "notif.native": "Notificaciones nativas del escritorio",
     "ctx.start": "Iniciar pomodoro",
     "ctx.pause": "Pausar pomodoro",
+    "ctx.resume": "Reanudar pomodoro",
     "ctx.reset": "Reiniciar pomodoro",
     "ctx.refresh": "Actualizar clima",
     "ctx.size": "Tamaño",
@@ -211,6 +214,7 @@ export const STRINGS = {
     "ctx.onTop": "Siempre encima",
     "ctx.settings": "Configuración…",
     "ctx.quit": "Salir",
+    "ctx.close": "Cerrar ventana",
   },
 };
 

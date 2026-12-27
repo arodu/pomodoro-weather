@@ -225,23 +225,26 @@
     </form>
   </dialog>
 
-  <!-- Desktop widget context menu (pywebview host only) -->
+  <!-- App context menu (desktop host + installed PWA/standalone window) -->
   <div id="ctxMenu" class="ctx-menu" role="menu" hidden>
-    <button type="button" data-action="toggle" role="menuitem"><span id="ctxToggleLabel" data-i18n="ctx.start">Start pomodoro</span></button>
-    <button type="button" data-action="reset" role="menuitem"><span data-i18n="ctx.reset">Reset pomodoro</span></button>
-    <button type="button" data-action="refresh" role="menuitem"><span data-i18n="ctx.refresh">Update weather</span></button>
-    <hr>
-    <div class="ctx-title" data-i18n="ctx.size">Size</div>
-    <button type="button" data-action="size" data-size="100" role="menuitem">100 px <span data-i18n="ctx.miniTag">(mini)</span></button>
-    <button type="button" data-action="size" data-size="120" role="menuitem">120 px <span data-i18n="ctx.miniTag">(mini)</span></button>
-    <button type="button" data-action="size" data-size="300" role="menuitem">300 px</button>
-    <button type="button" data-action="size" data-size="340" role="menuitem">340 px</button>
-    <button type="button" data-action="size" data-size="380" role="menuitem">380 px</button>
-    <button type="button" data-action="size" data-size="420" role="menuitem">420 px</button>
-    <hr>
-    <button type="button" data-action="ontop" role="menuitem"><span id="ctxOnTopMark" class="ctx-check">✓</span> <span data-i18n="ctx.onTop">Always on top</span></button>
-    <button type="button" data-action="settings" role="menuitem"><span data-i18n="ctx.settings">Settings…</span></button>
-    <button type="button" data-action="quit" role="menuitem"><span data-i18n="ctx.quit">Quit</span></button>
+    <button type="button" class="ctx-item" data-action="toggle" role="menuitem"><span id="ctxToggleLabel" data-i18n="ctx.start">Start pomodoro</span></button>
+    <button type="button" class="ctx-item" id="ctxResetBtn" data-action="reset" role="menuitem"><span data-i18n="ctx.reset">Reset pomodoro</span></button>
+    <button type="button" class="ctx-item" data-action="refresh" role="menuitem"><span data-i18n="ctx.refresh">Update weather</span></button>
+    <hr class="ctx-item">
+    <div class="ctx-title"><span data-i18n="ctx.size">Size</span> <span id="ctxSizeNow"></span></div>
+    <div class="ctx-sizes" id="ctxSizes">
+      <button type="button" class="ctx-size-btn" data-action="size" data-size="100" role="menuitem"><span class="ctx-check">✓</span><span>100 px</span><span class="ctx-mini-tag" data-i18n="ctx.miniTag">(mini)</span></button>
+      <button type="button" class="ctx-size-btn" data-action="size" data-size="120" role="menuitem"><span class="ctx-check">✓</span><span>120 px</span><span class="ctx-mini-tag" data-i18n="ctx.miniTag">(mini)</span></button>
+      <button type="button" class="ctx-size-btn" data-action="size" data-size="300" role="menuitem"><span class="ctx-check">✓</span><span>300 px</span></button>
+      <button type="button" class="ctx-size-btn" data-action="size" data-size="340" role="menuitem"><span class="ctx-check">✓</span><span>340 px</span></button>
+      <button type="button" class="ctx-size-btn" data-action="size" data-size="380" role="menuitem"><span class="ctx-check">✓</span><span>380 px</span></button>
+      <button type="button" class="ctx-size-btn" data-action="size" data-size="420" role="menuitem"><span class="ctx-check">✓</span><span>420 px</span></button>
+    </div>
+    <hr class="ctx-item">
+    <button type="button" class="ctx-item ctx-desktop-only" data-action="ontop" role="menuitem"><span id="ctxOnTopMark" class="ctx-check">✓</span><span data-i18n="ctx.onTop">Always on top</span></button>
+    <button type="button" class="ctx-item" data-action="settings" role="menuitem"><span data-i18n="ctx.settings">Settings…</span></button>
+    <button type="button" class="ctx-item ctx-desktop-only" data-action="quit" role="menuitem"><span data-i18n="ctx.quit">Quit</span></button>
+    <button type="button" class="ctx-item ctx-pwa-only" data-action="close" role="menuitem"><span data-i18n="ctx.close">Close window</span></button>
   </div>
 
   <script type="module" src="./js/app.js"></script>
