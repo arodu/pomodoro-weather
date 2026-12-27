@@ -9,7 +9,9 @@
 //  - foreground: promontory, dark bank, silhouette palms, reeds, cattails, birds
 //  - rain/snow/fog/lightning/hail, rainbow, fireworks
 //  - ambient events (port of ambient.py): meteor showers, ISS, airplane, Venus,
-//    lunar halo/veil/eclipse, crepuscular rays, heat lightning, sun shower, bats
+//    lunar halo/veil/eclipse, crepuscular rays, heat lightning, sun shower,
+//    fish jump, wind gusts, fog opening, snow accumulation, garland, bats,
+//    V flock, araguaney petals
 //  - smooth weather and time transitions (never jumps; clouds enter from the edge)
 // Rule: NEVER mutate the base palettes.
 
@@ -239,8 +241,11 @@ export class SceneRenderer {
     this.treeTemplates = new Map();
     this.cabinSmoke = null;
 
-    // Ambient events state (deterministic windows per date/cycle)
+    // Ambient events state (deterministic per date/cycle; snow accumulation
+    // persists across frames and melts when the snowfall ends)
     this.amb = null;
+    this._ambLastT = null;
+    this.snowAccum = 0;
 
     // Deterministic particles / events
     this._initStars();
@@ -920,7 +925,7 @@ export class SceneRenderer {
 
   _initParticles() {
     const r = makeRng(909);
-    const S = this.S, W = this.W, WB = this.WB;
+    const S = this.S, W = this.W, WB = this.WB, HOR = this.HOR;
     // Rain: long crisp drops (continuous density from 0)
     const nRain = Math.max(200, Math.round(180 * S));
     const stepLo = Math.max(4, Math.round(3.5 * S));
@@ -949,6 +954,18 @@ export class SceneRenderer {
         freq: 0.6 + r() * 0.8,
         big: r() < 0.22,
         drift: (0.8 + r() * 1.8) * S,
+      });
+    }
+    // Araguaney petals drifting on the wind (Feb-May)
+    this.petals = [];
+    for (let i = 0; i < 46; i++) {
+      this.petals.push({
+        x: r() * W,
+        y: HOR + r() * (WB - HOR),
+        phase: r() * Math.PI * 2,
+        speed: (5 + r() * 6) * S,
+        drift: (5 + r() * 8) * S,
+        size: r() < 0.35 ? 2 : 1,
       });
     }
   }
@@ -1328,7 +1345,8 @@ export class SceneRenderer {
     const cover = cond.cloud;
     const n = this.cloudInstances.length;
     const thresholds = [0.03, 0.12, 0.21, 0.30, 0.39, 0.48, 0.57, 0.66];
-    const drift = 0.32 + 1.05 * Math.min(1, cond.wind) + 0.45 * cond.rain;
+    const gust = this.cur.amb ? this.cur.amb.windBoost : 0;
+    const drift = 0.32 + 1.05 * Math.min(1, cond.wind + gust) + 0.45 * cond.rain;
     // Each cloud is either fully present or absent (staggered by cover);
     // forming clouds slide in from the left edge, vanishing ones fade out.
     if (!this.cloudState) {
@@ -1473,9 +1491,12 @@ export class SceneRenderer {
     setL(16, farLit); setL(17, farShd);
 
     const tones = lightFromRight ? T.tonesR : T.tonesL;
-    const snowOn = cond.snow > 0.01;
-    const snowF = cond.snow * (2 - cond.snow);
-    const hillSnow = cond.snow > 0.02 ? (1.4 + 2.6 * cond.snow) * Math.min(1, cond.snow / 0.12) : 0;
+    // Snow depth uses the falling snow plus the accumulation that persists
+    // after the snowfall and melts slowly.
+    const snowK = Math.max(cond.snow, this.cur.amb ? this.cur.amb.snowAccum * 0.85 : 0);
+    const snowOn = snowK > 0.01;
+    const snowF = snowK * (2 - Math.min(1, snowK));
+    const hillSnow = snowK > 0.02 ? (1.4 + 2.6 * snowK) * Math.min(1, snowK / 0.12) : 0;
     const snowCol = pal.mtn_snow;
     const hazeCol = mix(cMid, pal.mtn_far, 0.28);
     for (let y = r0; y < HOR; y++) {
@@ -1653,7 +1674,8 @@ export class SceneRenderer {
     const { sw, sh, ax, ay } = tmpl;
     const ox = Math.round(tr.x) - ax;
     const oy = Math.round(tr.base) - ay;
-    const windEff = tr.amp * (0.45 + 1.55 * cond.wind);
+    const gust = this.cur.amb ? this.cur.amb.windBoost : 0;
+    const windEff = tr.amp * (0.45 + 1.55 * Math.min(1, cond.wind + gust));
     const maxSw = Math.max(2, this.px(2));
     const dxSway = Math.max(-maxSw, Math.min(maxSw, Math.round(Math.sin(t * 1.15 + tr.phase) * windEff * 0.7 * S)));
     const month = pseudoParts(this.cur.now).month;
@@ -1680,7 +1702,8 @@ export class SceneRenderer {
     const trunkD = lin2(pal.house_trim, 0.50, pal.tree_dark, 0.50);
     const trunkL = lin2(pal.house_trim, 0.72, pal.tree_mid, 0.28);
     const snowC = mul(pal.mtn_snow, 0.94);
-    const showSnow = cond.snow > 0.30;
+    const snowK = Math.max(cond.snow, this.cur.amb ? this.cur.amb.snowAccum * 0.85 : 0);
+    const showSnow = snowK > 0.30;
     const lut = [null, trunkD, trunkL, dark, midC, light, rimC];
     const blit = (codes, shiftX, overrideColor) => {
       const x0 = ox + shiftX;
@@ -1706,7 +1729,8 @@ export class SceneRenderer {
     const { pal } = this.cur;
     const S = this.S, W = this.W, H = this.H;
     const bx = Math.round(pm.x), by = Math.round(pm.base), h = Math.round(pm.h);
-    const windEff = pm.amp * (0.45 + 1.55 * cond.wind);
+    const gust = this.cur.amb ? this.cur.amb.windBoost : 0;
+    const windEff = pm.amp * (0.45 + 1.55 * Math.min(1, cond.wind + gust));
     const sway = Math.sin(t * 1.3 + pm.phase) * windEff * 1.4 * S;
     const trunkC = silhouette ? pal.band : lin2(pal.house_trim, 0.55, pal.tree_dark, 0.45);
     const frondDk = silhouette ? pal.band : pal.tree_dark;
@@ -1805,7 +1829,8 @@ export class SceneRenderer {
 
     // 5. High-definition 3D cabin sitting at y = HOR - 1
     const yb = HOR - 1;
-    const snowF = cond.snow;
+    const amb = this.cur.amb;
+    const snowF = Math.max(cond.snow, amb ? amb.snowAccum * 0.85 : 0);
     const sunOnRight = !!(sun && sun.p > 0.58);
     const gableCol = sunOnRight ? pal.house_side : pal.house_lit;
     const sideCol = sunOnRight ? mul(pal.house_lit, 0.93) : pal.house_side;
@@ -1918,6 +1943,26 @@ export class SceneRenderer {
         const myw = (swY0 + swY1) >> 1;
         this._rect(mxw, swY0, mxw, swY1, wFrame);
         this._rect(wx0, myw, wx1, myw, wFrame);
+      }
+    }
+
+    // Christmas garland on the eaves (24/25/31 Dec and 1 Jan)
+    if (amb && amb.garland) {
+      const cols = [pal.house_window_lit, [240, 108, 96], pal.house_window_lit, [120, 210, 140]];
+      const pts = [
+        [gcx - halfSpan, peakY + gableH],
+        [gcx - Math.round(halfSpan / 2), peakY + Math.round(gableH / 2)],
+        [gcx, peakY],
+        [gcx + Math.round(halfSpan / 2), peakY + Math.round(gableH / 2)],
+        [gcx + halfSpan, peakY + gableH],
+      ];
+      for (let i = 0; i < 4; i++) {
+        pts.push([sx0 + Math.round((sx1 - sx0) * (i + 0.5) / 4), sideTop - 1]);
+      }
+      for (let i = 0; i < pts.length; i++) {
+        const tw = 0.68 + 0.32 * Math.pow(Math.sin(t * 2.1 + i * 1.1), 2);
+        const col = cols[i % cols.length];
+        this._p(pts[i][0], pts[i][1], tw > 0.78 ? col : mul(col, 0.75));
       }
     }
 
@@ -2062,6 +2107,8 @@ export class SceneRenderer {
     this._rect(X(158), HOR, W - 1, HOR + Math.max(1, this.px(1)), pal.tree_dark);
     // 2. Single boat actor (tied, crossing or fishing mid-lake)
     this._drawBoatActor();
+    // 3. Occasional fish jump with clean ripple rings
+    this._drawFish();
   }
 
   _rippleRing(sx, sy, prog, ringHi, ringLo, dashed = true) {
@@ -2297,7 +2344,7 @@ export class SceneRenderer {
 
   // -------------------------------------------------------------- foreground
   _drawForeground() {
-    const { pal, cond, sun, nightW, t } = this.cur;
+    const { pal, cond, sun, nightW, t, amb } = this.cur;
     const S = this.S, W = this.W, H = this.H, HOR = this.HOR, WB = this.WB, T = this.terrain;
     const bandC = pal.band;
 
@@ -2328,11 +2375,21 @@ export class SceneRenderer {
       }
     }
 
+    // 2b. Accumulated snow on the bank edge (grows during snowfall, melts later)
+    if (amb && amb.snowAccum > 0.15) {
+      const snowC = pal.mtn_snow;
+      for (let x = 0; x < W; x++) {
+        const yy = T.waterLimitY[x];
+        if (yy > HOR && yy < WB && ((x * 7 + yy * 3) % 4) !== 0) this._p(x, yy, snowC);
+      }
+    }
+
     // 3. Silhouette palms at the edges
     for (const pm of this.forePalms) this._drawPalm(pm, true, t, cond);
 
     // 4. Spaced blades and thin cattails
-    const windEff = 0.45 + 1.75 * cond.wind;
+    const gust = amb ? amb.windBoost : 0;
+    const windEff = 0.45 + 1.75 * Math.min(1, cond.wind + gust);
     for (const r of this.reeds) {
       const sway = Math.sin(t * 1.55 + r.phase) * r.amp * windEff * 0.75 * S;
       const tx = Math.round(r.x + r.lean0 + sway);
@@ -2405,6 +2462,44 @@ export class SceneRenderer {
       }
     }
 
+    // 5b. V formation of waterbirds crossing at golden hour
+    if (amb && amb.flock) {
+      const fl = amb.flock;
+      const fCol = lin2(pal.mtn_shadow, 0.72, bandC, 0.28);
+      const wingS = Math.max(1, Math.round(1.4 * S));
+      const span = W + 60 * S;
+      const lead = fl.dir > 0 ? fl.p * span - 30 * S : W + 30 * S - fl.p * span;
+      for (const bd of fl.list) {
+        const xi = Math.round(lead + fl.dir * bd.bx);
+        const yi = Math.round(fl.yBase + bd.by + Math.sin(t * 0.9 + bd.phase) * 1.4 * S);
+        if (xi < 4 || xi >= W - 4 || yi < 3 || yi >= HOR - 2) continue;
+        const flap = Math.sin(t * 6.2 + bd.phase);
+        this._p(xi, yi, fCol);
+        const tipY = flap > 0.15 ? yi - wingS : flap < -0.2 ? yi + 1 : yi;
+        this._p(xi - wingS, tipY, fCol);
+        this._p(xi + wingS, tipY, fCol);
+      }
+    }
+
+    // 7. Araguaney petals drifting in the wind (Feb-May)
+    if (amb && amb.petals) {
+      const wI = Math.min(1, cond.wind + (amb.windBoost || 0));
+      const pA = lin2(pal.sun_body, 0.80, pal.house_window_lit, 0.20);
+      const pB = pal.sun_core;
+      const drift = 0.35 + 1.15 * wI;
+      const areaTop = HOR + 0.18 * (WB - HOR);
+      const areaH = Math.max(1, (WB - 4 * S) - areaTop);
+      const span = W + 12 * S;
+      for (const pt of this.petals) {
+        const x = (((pt.x + t * pt.drift * drift) % span) + span) % span - 6 * S
+          + Math.sin(t * 1.4 + pt.phase) * 3.0 * S;
+        const y = areaTop + (((pt.y - HOR) * 0.6 + t * pt.speed * (0.35 + 0.8 * wI)) % areaH + areaH) % areaH;
+        const xi = Math.round(x), yi = Math.round(y);
+        if (xi < 0 || xi >= W || yi <= HOR || yi >= WB) continue;
+        this._p(xi, yi, pt.size > 1 ? pA : pB);
+        if (pt.size > 1) this._p(xi + 1, yi, pB);
+      }
+    }
   }
 
   // -------------------------------------------------------------- weather
@@ -2428,7 +2523,8 @@ export class SceneRenderer {
       const b1 = rowB1[y], b2 = rowB2[y];
       if (b1 < 0.01 && b2 < 0.01) continue;
       for (let x = 0; x < W; x++) {
-        const density = clamp((b1 * wisp1[x] + b2 * wisp2[x]) * cond.fog * 0.74, 0, 0.80);
+        const fogOpen = this.cur.amb ? this.cur.amb.fogOpen : 1;
+        const density = clamp((b1 * wisp1[x] + b2 * wisp2[x]) * cond.fog * 0.74 * fogOpen, 0, 0.80);
         if (density <= 0.06) continue;
         // Flat translucent layers: quantize the density into 6 steps and
         // alpha-blend the fog tone over the scene (no dot dithering).
@@ -2645,11 +2741,13 @@ export class SceneRenderer {
 
   // ------------------------------------------------------- ambient events
   // ============================================================ AMBIENT EVENTS
-  // Deterministic occasional sky details (port of ambient.py): meteor
-  // showers, ISS, distant airplane, Venus, lunar halo/veil/eclipse,
-  // crepuscular rays, heat lightning, rainbow + sun shower and dusk bats.
+  // Deterministic occasional details (port of ambient.py): meteor showers,
+  // ISS, distant airplane, Venus, lunar halo/veil/eclipse, crepuscular rays,
+  // heat lightning, rainbow + sun shower, fish jump, wind gusts, fog opening,
+  // snow accumulation, Christmas garland, dusk bats, V flock and araguaney
+  // petals (Feb-May).
   _updateAmbient(env, cond, sun, moon, nightW, t) {
-    const S = this.S, W = this.W, HOR = this.HOR;
+    const S = this.S, W = this.W, HOR = this.HOR, WB = this.WB;
     const now = this.smoothNow ?? env.nowPseudo;
     const pp = pseudoParts(now);
     const dkey = dateKeyOf(now);
@@ -2659,6 +2757,11 @@ export class SceneRenderer {
       windBoost: 0, fogOpen: 1, snowAccum: 0, sunShower: 0, rainbow: 0,
       fish: null, garland: false, bats: null, flock: null, petals: false,
     };
+    const dt = this._ambLastT === null ? 0 : clamp(t - this._ambLastT, 0, 0.5);
+    this._ambLastT = t;
+    if (cond.snow > 0.05) this.snowAccum = Math.min(1, this.snowAccum + dt * (0.025 + 0.030 * cond.snow));
+    else this.snowAccum = Math.max(0, this.snowAccum - dt * 0.06);
+    amb.snowAccum = this.snowAccum;
 
     const calmSky = cond.rain < 0.05 && cond.snow < 0.05 && cond.fog < 0.42;
 
@@ -2780,6 +2883,30 @@ export class SceneRenderer {
       }
     }
 
+    // --- Occasional wind gust and opening fog bank
+    const wg = cycleWindow("wind_gust", t, 60.0, 9.0, 0.62, dkey);
+    amb.windBoost = wg.p !== null ? 0.34 * envSin(wg.p, 1.3) : 0;
+    if (cond.fog > 0.20) {
+      const wf = cycleWindow("fog_open", t, 140.0, 55.0, 0.70, dkey);
+      if (wf.p !== null) amb.fogOpen = 1 - 0.48 * envSin(wf.p, 0.8);
+    }
+
+    // --- Fish jumping in the lake (short arc, then clean ripple rings)
+    if (cond.rain < 0.55 && cond.snow < 0.20 && cond.fog < 0.60) {
+      const w = cycleWindow("fish_jump", t, 15.0, 3.2, 0.66, dkey);
+      if (w.p !== null) {
+        const r = w.rng;
+        const x = clamp(Math.round(this.tx(46 + r() * 104)), 6, W - 7);
+        const limit = clamp(this.terrain.waterLimitY[x] - 8 * S, HOR + 8 * S, WB - 6 * S);
+        const level = clamp(HOR + (0.32 + r() * 0.34) * (WB - HOR), HOR + 6 * S, limit);
+        amb.fish = { p: w.p, x, y: level, vx: (r() * 20 - 10) * S, height: (5.0 + r() * 3.5) * S };
+      }
+    }
+
+    // --- Christmas garland on the cabin (same dates as fireworks)
+    amb.garland = (pp.month === 12 && (pp.day === 24 || pp.day === 25 || pp.day === 31))
+      || (pp.month === 1 && pp.day === 1);
+
     // --- Bats leaving the grove at dusk / night
     if (nightW > 0.35 && cond.cloud < 0.72 && cond.rain < 0.10 && cond.snow < 0.10
         && cond.fog < 0.50 && !cond.thunder) {
@@ -2806,6 +2933,28 @@ export class SceneRenderer {
         };
       }
     }
+
+    // --- V formation of waterbirds crossing at golden hour
+    if (sun && sun.elev >= 0.05 && sun.elev <= 0.45 && cond.cloud < 0.80
+        && cond.rain < 0.10 && cond.snow < 0.10 && cond.fog < 0.50) {
+      const w = cycleWindow("flock", t, 85.0, 34.0, 0.50, dkey);
+      if (w.p !== null) {
+        const r = w.rng;
+        const dir = r() < 0.5 ? 1 : -1;
+        const yBase = (0.16 + r() * 0.20) * HOR;
+        const n = 5 + Math.floor(r() * 3);
+        const list = [];
+        for (let i = 0; i < n; i++) {
+          const row = Math.ceil(i / 2);
+          const side = i === 0 ? 0 : (i % 2 ? 1 : -1);
+          list.push({ bx: -row * 4.5 * S, by: side * row * 2.4 * S, phase: r() * Math.PI * 2 });
+        }
+        amb.flock = { p: w.p, dir, yBase, list };
+      }
+    }
+
+    // --- Araguaney petals drifting in the wind (Feb-May)
+    amb.petals = pp.month >= 2 && pp.month <= 5 && cond.rain < 0.35 && cond.snow < 0.10;
 
     this.amb = amb;
     return amb;
@@ -2919,6 +3068,43 @@ export class SceneRenderer {
           if (a > 0) this._blendPx(x, y, haloCol, a);
         }
       }
+    }
+  }
+
+  // Fish jump: small arc over the lake + clean expanding ripple rings.
+  _drawFish() {
+    const { amb, pal } = this.cur;
+    if (!amb || !amb.fish) return;
+    const S = this.S, W = this.W, HOR = this.HOR, WB = this.WB, T = this.terrain;
+    const f = amb.fish;
+    const ringHi = lin2(pal.water_light, 0.86, pal.ripple, 0.14);
+    const ringLo = lin2(pal.ripple, 0.55, pal.water_light, 0.45);
+    const jumpT = f.p / 0.45;
+    const xAt = (u) => Math.round(f.x + f.vx * (u - 0.5) * 1.6);
+    if (jumpT > 0 && jumpT < 1) {
+      const xi = xAt(jumpT);
+      const yi = Math.round(f.y - Math.sin(Math.PI * jumpT) * f.height);
+      const fcol = lin2(pal.boat_light, 0.55, pal.cloud_top, 0.45);
+      const tailDir = f.vx >= 0 ? -1 : 1;
+      if (xi >= 2 && xi < W - 2 && yi > HOR && yi < Math.min(WB, T.waterLimitY[xi])) {
+        this._rect(xi, yi, xi + (S >= 1.5 ? 1 : 0), yi + 1, fcol);
+        this._p(xi + tailDir, yi + 1, mul(fcol, 0.78));
+        this._p(xi + tailDir * 2, yi + 2, pal.ripple);
+      }
+    }
+    const takeoffX = clamp(xAt(0), 2, W - 3);
+    const landingX = clamp(xAt(1), 2, W - 3);
+    const prog1 = f.p / 0.75;
+    if (prog1 > 0 && prog1 < 1) this._rippleRing(takeoffX, f.y, prog1, ringHi, ringLo, false);
+    const prog2 = (f.p - 0.45) / 0.55;
+    if (prog2 > 0 && prog2 < 1) this._rippleRing(landingX, f.y, prog2, ringHi, ringLo, false);
+    // Small clean splashes where the fish leaves and re-enters the water.
+    const sy = Math.round(f.y);
+    if (f.p > 0.02 && f.p < 0.16) {
+      this._p(takeoffX - 1, sy - 1, ringHi); this._p(takeoffX + 1, sy - 1, ringHi); this._p(takeoffX, sy - 2, ringHi);
+    }
+    if (f.p > 0.42 && f.p < 0.56) {
+      this._p(landingX - 1, sy - 1, ringHi); this._p(landingX + 1, sy - 1, ringHi); this._p(landingX, sy - 2, ringHi);
     }
   }
 

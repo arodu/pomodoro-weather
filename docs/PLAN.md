@@ -14,7 +14,8 @@ Status as of 2026-12-26. Reference: `../clima-pomodoro` (desktop).
 - [x] Pomodoro with deadlines, pause/resume, long break every N, auto-start, Web Audio alarm, browser notifications, progress bar and per-state accents.
 - [x] Timeline with preview (interpolated temp/weather/wind) and smooth return to real time.
 - [x] Portrait hi-bit scene faithful to the desktop app (`240×H`, H 420–600 depending on aspect ratio): clean flat-band sky (no dithering), sun/moon phases, stars, cel-shaded clouds with flat bases (8 sprites) with edge entry + flat-alpha fade + descending overcast ceiling, full cel-shaded Los Morros with precomputed tones, hills, stepped haze bands, peak snow, lake with reflection/horizon/tabbed column/ripples/rain rings, 3D cabin (gabled façade, tiles, mullioned windows, door, chimney) + smoke + pier with pilings + **actor boat** (moored/crossing/fishing/return), Venezuelan trees by species (samán, ceiba, cují, araguaney Feb–May, palms), distant treeline, shrubs, foreground with promontory + bank + silhouette palms + reeds/cattails + birds + fireflies.
-- [x] Scene weather: rain, snow, hail in strong storms, banded fog, lightning, rainbow with rain prob. ≥60 %, shooting stars, fireworks (24/25/31 Dec, 1 Jan).
+- [x] Scene weather: rain, snow, hail in strong storms, banded fog, lightning, heat lightning, rainbow with passing sun shower (rain prob. ≥60 %), snow accumulation, wind gusts, fog opening.
+- [x] Ambient events (port of ambient.py): meteor showers by date, ISS satellite, distant airplane with blinking light, Venus (lucero), lunar halo/veil/eclipses, crepuscular rays, fireworks (24/25/31 Dec, 1 Jan), Christmas garland, fish jumps, dusk bats, V flock, araguaney petals (Feb–May).
 - [x] Smooth weather and time transitions (no restarts; clouds do not pop in).
 - [x] PWA icons (192/512/maskable/apple) derived from the original desktop icon (`assets/icon-source.png`).
 - [x] Responsive portrait + landscape/car layout: wide desktop-like world (Los Morros centered, extended hills/grove/reeds/lake), compact bottom HUD strip in landscape, `orientation: any`.
@@ -29,7 +30,7 @@ Status as of 2026-12-26. Reference: `../clima-pomodoro` (desktop).
 - [ ] Sun shower (`sun_shower`) as an event with a cycle and rainbow tied to it (today the rainbow is a simple sine function).
 - [ ] Snow accumulation on the ground, roofs/trees and snowdrifts (hail in strong storms is already there).
 - [x] Single actor boat: moored, occasional crossing, or heading out to fish with rower/rod/buoy/bite/lantern/return.
-- [ ] Remaining living scene: fisherman on the pier (shared with the boat), ducks, heron, butterflies/dragonfly, capybara, fish jumps, flickering TV, leaves falling in the wind, water lilies, string lights, fireworks reflection.
+- [ ] Remaining living scene: fisherman on the pier (shared with the boat), ducks, heron, butterflies/dragonfly, capybara, flickering TV, water lilies, fireworks reflection.
 - [x] Trees by species (samán/ceiba/cují/araguaney) with cel-shaded template by size and Mar–Apr blooming (partial Feb/May); palms/chaguaramos.
 - [ ] Hi-bit details: polish canopy shading, cloud/tree reflections, cloud layout, quality/performance options on slow phones (lower fps or logical resolution).
 - [ ] Missing weather-linked events: `heat lightning`, gusts (`wind_boost`), opening fog (`fog_open`), wind affecting rain/leaves/smoke with the same desktop formula (partially done).
