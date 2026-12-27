@@ -65,6 +65,7 @@ let lang = "en";
 let t = makeTranslator("en");
 // Desktop host (pywebview) state
 const DESKTOP_PARAM = new URLSearchParams(location.search).get("desktop") === "1";
+const STANDALONE_PWA = !DESKTOP_PARAM && (((window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true));
 let desktopHost = DESKTOP_PARAM;
 let desktopApiObj = null;
 let desktopBounds = null;   // last known native window bounds {x, y, width, height}
@@ -137,6 +138,28 @@ function desktopCall(name, ...args) {
 
 function dialogIsOpen() {
   return !!(els.dialog && (els.dialog.open || els.dialog.hasAttribute("open")));
+}
+
+// Installed desktop PWA: window-size presets (window.resizeTo works in app
+// windows, is ignored in normal browser tabs; CSS hides the section there).
+function resizeAppWindow(width, height) {
+  const w = Math.max(100, Math.round(Number(width) || 340));
+  const h = Math.max(100, Math.round(Number(height) || w));
+  try {
+    window.resizeTo(w, h);
+  } catch { /* not allowed (browser tab) */ }
+}
+
+function bindWindowSizeButtons() {
+  const wrap = document.getElementById("windowSizeBtns");
+  if (!wrap) return;
+  wrap.addEventListener("click", (ev) => {
+    const btn = ev.target.closest && ev.target.closest("button[data-win-size]");
+    if (!btn) return;
+    const size = Number(btn.dataset.winSize) || 340;
+    closeSettings();
+    resizeAppWindow(size, size);
+  });
 }
 
 // In the desktop host the window is expanded to a usable size while the
@@ -1103,6 +1126,10 @@ function registerSW() {
 function init() {
   timer = new PomodoroTimer(config);
   if (desktopHost) document.documentElement.classList.add("desktop-host");
+  if (STANDALONE_PWA) {
+    document.documentElement.classList.add("standalone-host");
+    bindWindowSizeButtons();
+  }
   fitRenderer();
   buildBars();
   applyTheme();

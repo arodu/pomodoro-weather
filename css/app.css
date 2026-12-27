@@ -484,31 +484,31 @@ input[type="color"] {
 .layout-widget .muted { font-size: 12.5px; }
 .layout-widget .btn { min-height: 36px; font-size: 13.5px; }
 
-/* Mini widget (<= 200 px): only the essentials */
+/* Mini widget (<= 200 px): only the essentials (scales down to 100 px) */
 .layout-mini #app { max-width: none; min-height: 0; box-shadow: none; }
-.layout-mini .hud-top { padding: 6px 7px 3px; justify-content: flex-end; }
+.layout-mini .hud-top { padding: clamp(4px, 5vmin, 6px) clamp(5px, 6vmin, 7px) 3px; justify-content: flex-end; }
 .layout-mini .place { display: none; }
-.layout-mini .temp { font-size: clamp(20px, 21vh, 30px); padding-right: 0; letter-spacing: -0.5px; }
-.layout-mini .temp-wrap.timer-active .temp { font-size: clamp(16px, 17vh, 24px); letter-spacing: 0; }
-.layout-mini .icon-btn { width: 22px; height: 22px; font-size: 11px; }
-.layout-mini .icon-btn svg { width: 12px; height: 12px; }
-.layout-mini .status-pill, .layout-mini .offline-badge { top: 28px; font-size: 9px; padding: 2px 6px; }
-.layout-mini .offline-badge { top: 46px; }
-.layout-mini .hud-bottom { padding: 4px 6px calc(env(safe-area-inset-bottom, 0px) + 4px); }
-.layout-mini .hud-row { min-height: 22px; gap: 4px; }
-.layout-mini .timer-label { font-size: 10px; }
+.layout-mini .temp { font-size: clamp(18px, 20vmin, 30px); padding-right: 0; letter-spacing: -0.5px; }
+.layout-mini .temp-wrap.timer-active .temp { font-size: clamp(14px, 16vmin, 24px); letter-spacing: 0; }
+.layout-mini .icon-btn { width: clamp(18px, 19vmin, 24px); height: clamp(18px, 19vmin, 24px); font-size: clamp(9px, 9vmin, 12px); }
+.layout-mini .icon-btn svg { width: clamp(10px, 11vmin, 13px); height: clamp(10px, 11vmin, 13px); }
+.layout-mini .status-pill, .layout-mini .offline-badge { top: 26px; font-size: 9px; padding: 2px 6px; }
+.layout-mini .offline-badge { top: 42px; }
+.layout-mini .hud-bottom { padding: clamp(2px, 3vmin, 4px) clamp(4px, 5vmin, 6px) calc(env(safe-area-inset-bottom, 0px) + clamp(2px, 3vmin, 4px)); }
+.layout-mini .hud-row { min-height: clamp(18px, 20vmin, 22px); gap: 3px; }
+.layout-mini .timer-label { font-size: clamp(9px, 9.5vmin, 11px); }
 .layout-mini .mode-chip { display: none; }
-.layout-mini .controls { gap: 4px; }
-.layout-mini .ctrl-btn { width: 24px; height: 24px; }
-.layout-mini .ctrl-btn svg { width: 11px; height: 11px; }
+.layout-mini .controls { gap: 3px; }
+.layout-mini .ctrl-btn { width: clamp(18px, 20vmin, 24px); height: clamp(18px, 20vmin, 24px); }
+.layout-mini .ctrl-btn svg { width: clamp(9px, 10vmin, 12px); height: clamp(9px, 10vmin, 12px); }
 .layout-mini .timeline-wrap { margin-top: 0; }
-.layout-mini #timeline { height: 20px; }
+.layout-mini #timeline { height: clamp(16px, 18vmin, 20px); }
 .layout-mini #timeline::-webkit-slider-runnable-track { height: 3px; }
 .layout-mini #timeline::-moz-range-track, .layout-mini #timeline::-moz-range-progress { height: 3px; }
-.layout-mini #timeline::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4.5px; border-width: 1px; }
-.layout-mini #timeline::-moz-range-thumb { width: 11px; height: 11px; border-width: 1px; }
+.layout-mini #timeline::-webkit-slider-thumb { width: clamp(10px, 11vmin, 12px); height: clamp(10px, 11vmin, 12px); margin-top: -5px; border-width: 1px; }
+.layout-mini #timeline::-moz-range-thumb { width: clamp(10px, 11vmin, 12px); height: clamp(10px, 11vmin, 12px); border-width: 1px; }
 .layout-mini .bars { display: none; }
-.layout-mini .toast { bottom: 52px; font-size: 10px; padding: 4px 8px; max-width: 96%; }
+.layout-mini .toast { bottom: 46px; font-size: 10px; padding: 4px 8px; max-width: 96%; }
 .layout-mini .sheet { padding: 12px; width: 92vw; }
 .layout-mini .sheet h2 { font-size: 15px; }
 .layout-mini .muted { font-size: 11px; margin-bottom: 6px; }
@@ -570,3 +570,6 @@ html:not(.desktop-host) #resizeGrips { display: none; }
 .ctx-menu hr { border: 0; border-top: 1px solid rgba(255, 255, 255, 0.08); margin: 4px 2px; }
 .ctx-title { padding: 4px 10px 2px; font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
 .ctx-check { display: inline-block; width: 12px; color: var(--cream); }
+
+/* Window-size presets only for the installed PWA / app window (window.resizeTo) */
+html:not(.standalone-host) #windowSizeGroup { display: none; }

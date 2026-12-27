@@ -7,7 +7,7 @@ Thin native shell around the SAME web app as the PWA (index.html + js/ + css/
 - serves the project root on a stable localhost port (so browser localStorage,
   settings and weather cache persist between runs) and opens it with ?desktop=1
 - frameless always-on-top widget window with custom drag/resize (8 grips) and
-  size presets (mini 120, 300, 340, 380, 420) via a JS <-> Python API
+  size presets (mini 100/120, 300, 340, 380, 420) via a JS <-> Python API
 - remembers window bounds / always-on-top in ~/.config/weather-pomodoro/window.json
 - single-instance lock
 - native notifications (notify-send) and sound fallback (canberra/paplay) when
@@ -34,7 +34,7 @@ from pathlib import Path
 APP_ID = "weather-pomodoro"
 APP_TITLE = "Weather Pomodoro"
 ROOT = Path(__file__).resolve().parent.parent
-MIN_SIZE = 120
+MIN_SIZE = 100
 MAX_SIZE = 1600
 DEFAULT_WIDTH = 340
 DEFAULT_HEIGHT = 340

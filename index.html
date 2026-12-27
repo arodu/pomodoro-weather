@@ -8,8 +8,12 @@
     (function () {
       var d = /(?:\?|&)desktop=1(?:&|$)/.test(location.search);
       var w = window.innerWidth || 390, h = window.innerHeight || 844, a = w / h, m;
-      if (d) m = Math.max(w, h) <= 200 ? "mini" : a >= 1.3 ? "wide" : a >= 0.8 ? "widget" : "portrait";
-      else m = a < 0.8 ? "portrait" : "wide";
+      var s = Math.max(w, h);
+      if (s <= 200) m = "mini";
+      else if (a < 0.8) m = "portrait";
+      else if (a >= 1.3) m = "wide";
+      else if (d || s <= 620) m = "widget";
+      else m = "wide";
       var cl = document.documentElement.classList;
       if (d) cl.add("desktop-host");
       cl.add("layout-" + m);
@@ -132,6 +136,18 @@
           </label>
         </section>
 
+        <section class="group" id="windowSizeGroup">
+          <h3 data-i18n="settings.windowSize">Window size</h3>
+          <div class="row wrap" id="windowSizeBtns">
+            <button type="button" class="btn small" data-win-size="100">100 px <span data-i18n="ctx.miniTag">(mini)</span></button>
+            <button type="button" class="btn small" data-win-size="120">120 px <span data-i18n="ctx.miniTag">(mini)</span></button>
+            <button type="button" class="btn small" data-win-size="300">300 px</button>
+            <button type="button" class="btn small" data-win-size="340">340 px</button>
+            <button type="button" class="btn small" data-win-size="380">380 px</button>
+            <button type="button" class="btn small" data-win-size="420">420 px</button>
+          </div>
+        </section>
+
         <section class="group">
           <h3 data-i18n="settings.location">Location</h3>
           <p id="locCurrent" class="loc-current">—</p>
@@ -216,6 +232,7 @@
     <button type="button" data-action="refresh" role="menuitem"><span data-i18n="ctx.refresh">Update weather</span></button>
     <hr>
     <div class="ctx-title" data-i18n="ctx.size">Size</div>
+    <button type="button" data-action="size" data-size="100" role="menuitem">100 px <span data-i18n="ctx.miniTag">(mini)</span></button>
     <button type="button" data-action="size" data-size="120" role="menuitem">120 px <span data-i18n="ctx.miniTag">(mini)</span></button>
     <button type="button" data-action="size" data-size="300" role="menuitem">300 px</button>
     <button type="button" data-action="size" data-size="340" role="menuitem">340 px</button>

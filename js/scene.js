@@ -105,13 +105,15 @@ export function layoutModeFor(width, height, desktop = false) {
   const w = Number(width) > 0 ? Number(width) : 390;
   const h = Number(height) > 0 ? Number(height) : 844;
   const aspect = w / h;
-  if (desktop) {
-    if (Math.max(w, h) <= 200) return "mini";
-    if (aspect >= 1.3) return "wide";
-    if (aspect >= 0.8) return "widget";
-    return "portrait";
-  }
-  return aspect < 0.8 ? "portrait" : "wide";
+  const maxSide = Math.max(w, h);
+  if (maxSide <= 200) return "mini";
+  if (aspect < 0.8) return "portrait";
+  if (aspect >= 1.3) return "wide";
+  // Square-ish windows get the classic desktop widget layout: always in the
+  // pywebview host, and in the browser/PWA when the window is small (e.g. an
+  // installed desktop PWA resized down to a compact widget).
+  if (desktop || maxSide <= 620) return "widget";
+  return "wide";
 }
 
 // Canvas size for a container aspect ratio and layout mode:

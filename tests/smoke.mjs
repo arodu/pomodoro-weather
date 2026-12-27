@@ -220,6 +220,16 @@ test("layoutModeFor: browser vs desktop host", () => {
   assert.equal(layoutModeFor(180, 160, true), "mini");
   assert.equal(layoutModeFor(1280, 720, true), "wide");
   assert.equal(layoutModeFor(390, 844, true), "portrait");
+  // browser/PWA small windows also get widget/mini (installed desktop PWA)
+  assert.equal(layoutModeFor(100, 100, false), "mini");
+  assert.equal(layoutModeFor(160, 120, false), "mini");
+  assert.equal(layoutModeFor(340, 340, false), "widget");
+  assert.equal(layoutModeFor(420, 420, false), "widget");
+  assert.equal(layoutModeFor(600, 600, false), "widget");
+  assert.equal(layoutModeFor(100, 100, true), "mini");
+  assert.equal(layoutModeFor(900, 900, false), "wide");
+  assert.equal(layoutModeFor(768, 1024, false), "portrait");
+  assert.equal(layoutModeFor(844, 390, false), "wide");
 });
 
 console.log("distance / travel");
