@@ -1,9 +1,9 @@
 // Responsive hi-bit scene engine for the PWA: portrait 240xH (phone) or
 // landscape Wx360 (car / desktop screens) built like the desktop widget.
 // Ports the desktop scene (scene.py + landscapes/morros.py):
-//  - flat-band sky with ordered Bayer seams, phased sun/moon, stars
+//  - flat-band sky with crisp band edges (no dithering), phased sun/moon, stars
 //  - cel-shaded clouds with a flat base and lifecycle (enter from the edge)
-//  - complete cel-shaded Los Morros, hills, Bayer haze and summit snow
+//  - complete cel-shaded Los Morros, hills, stepped haze bands and summit snow
 //  - left grove, saman/ceiba/cuji/araguaney/palms, 3D cabin, dock and boat
 //  - lake with geometric reflection, horizon line, sun/moon column, ripples and waves
 //  - foreground: promontory, dark bank, silhouette palms, reeds, cattails, birds
@@ -35,13 +35,6 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const clamp01 = (v) => clamp(v, 0, 1);
 const smoothstep = (x) => { x = clamp01(x); return x * x * (3 - 2 * x); };
 const lerp = (a, b, t) => a + (b - a) * t;
-const BAYER4 = [
-  [0, 8, 2, 10],
-  [12, 4, 14, 6],
-  [3, 11, 1, 9],
-  [15, 7, 13, 5],
-].map((row) => row.map((v) => (v + 0.5) / 16));
-const bayerAt = (x, y) => BAYER4[y & 3][x & 3];
 
 // Linear palette blends that always return a new array.
 const mul = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
@@ -600,30 +593,29 @@ export class SceneRenderer {
           const dCrest = isFront ? 3.8 : 3.0;
           const dDeep = isFront ? 7.5 : 9.0;
           const hiC = isFront ? 8 : 11, midC = isFront ? 9 : 12, darkC = isFront ? 10 : 13;
-          const b2 = bayerAt(x, y) < 0.5;
           for (let dir = 0; dir < 2; dir++) {
             const fromRight = dir === 1;
             const lit = fromRight ? slp > -0.05 : slp < 0.05;
             let code = midC;
             if (hdy > dDeep) code = darkC;
-            if (lit && hdy < dCrest) code = hiC;
-            if (lit && hdy >= dCrest && hdy < dCrest + 1.4 && b2) code = hiC;
+            if (lit && hdy < dCrest + 1.4) code = hiC;
             if (dir === 0) tonesL[idx] = code; else tonesR[idx] = code;
           }
         }
       }
     }
 
-    // Bayer haze map only at the mountain base
+    // Stepped haze at the mountain base: 4 flat bands (0 = none, 1..4 = strength)
     const hazeBand = 20 * S;
     const hazeMask = new Uint8Array(size);
     for (let y = r0; y < HOR; y++) {
       const ry = y - r0;
       const ht = clamp((y - (HOR - hazeBand)) / Math.max(1, hazeBand), 0, 1);
-      const hq = Math.floor(ht * 4) / 4;
+      const hq = Math.floor(ht * 4 + 0.5);
+      if (hq <= 0) continue;
       for (let x = 0; x < W; x++) {
         const idx = ry * W + x;
-        if (midMask[idx] && hq * 0.78 > bayerAt(x, y)) hazeMask[idx] = 1;
+        if (midMask[idx]) hazeMask[idx] = hq;
       }
     }
     // Snow depth per column
@@ -1184,14 +1176,9 @@ export class SceneRenderer {
           const dx = (x - moon.x) / (W * 0.34), dy = (y - moon.y) / (HOR * 0.46);
           u = clamp01(u + Math.exp(-(dx * dx + dy * dy)) * glowVis);
         }
-        const scaled = u * (n - 1);
-        const seg = Math.floor(scaled);
-        const frac = scaled - seg;
-        const seam = clamp((frac - 0.6) / 0.4, 0, 1);
-        const seamQ = Math.floor(seam * 4 + 0.5) / 4;
-        let idx = seg;
-        if (seamQ > bayerAt(x, y) && seg < n - 1) idx = seg + 1;
-        this._p(x, y, ramp[clamp(idx, 0, n - 1)]);
+        // Clean flat colour bands: crisp step between ramp levels, no dithering.
+        const idx = Math.min(n - 1, Math.floor(u * (n - 1) + 0.5));
+        this._p(x, y, ramp[idx]);
       }
     }
   }
@@ -1273,10 +1260,12 @@ export class SceneRenderer {
     const n = this.cloudInstances.length;
     const thresholds = [0.03, 0.12, 0.21, 0.30, 0.39, 0.48, 0.57, 0.66];
     const drift = 0.32 + 1.05 * Math.min(1, cond.wind) + 0.45 * cond.rain;
+    // Each cloud is either fully present or absent (staggered by cover);
+    // forming clouds slide in from the left edge, vanishing ones fade out.
     if (!this.cloudState) {
       this.cloudState = this.cloudInstances.map((_, i) => ({
         pos: this.cloudInstances[i].x0,
-        vis: cover < 0.03 ? 0 : clamp01((cover - thresholds[i % thresholds.length]) / 0.22),
+        vis: cover >= thresholds[i % thresholds.length] + 0.08 ? 1 : 0,
         entering: false,
       }));
       this.cloudLastT = t;
@@ -1287,7 +1276,7 @@ export class SceneRenderer {
         for (let i = 0; i < n; i++) {
           const inst = this.cloudInstances[i], st = this.cloudState[i];
           const sp = this.cloudSprites[inst.sprite];
-          const tgt = clamp01((cover - thresholds[i % thresholds.length]) / 0.22);
+          const tgt = cover >= thresholds[i % thresholds.length] + 0.08 ? 1 : 0;
           if (st.entering) {
             st.pos += dt * inst.enterSpeed;
             st.vis += (1 - st.vis) * (1 - Math.exp(-dt / 0.9));
@@ -1306,7 +1295,7 @@ export class SceneRenderer {
       }
     }
     const maxVis = Math.max(...this.cloudState.map((s) => s.vis));
-    if (maxVis <= 0.02 && cover <= 0.68) return;
+    if (maxVis <= 0.02 && cover <= 0.70) return;
 
     let cTop = pal.cloud_top, cMid = pal.cloud_mid, cShd = pal.cloud_shadow, cDep = pal.cloud_deep;
     const stormK = Math.min(0.75, 0.30 * Math.max(0, cover - 0.7) / 0.3 + 0.50 * cond.rain);
@@ -1317,20 +1306,28 @@ export class SceneRenderer {
     }
     const ramp = [cTop, cMid, cShd, cDep];
 
-    // Stratified cloud deck (continuous Bayer reveal from cover 0.68)
-    if (cover > 0.68) {
-      const kDeck = clamp01((cover - 0.68) / 0.26);
-      for (let y = 0; y < HOR; y++) {
-        const v = y / HOR;
-        for (let x = 0; x < W; x++) {
-          const und = 0.5 + 0.5 * Math.sin((x / this.S) * 0.048 + 0.7 * Math.sin((y / this.S) * 0.09));
-          const shade = clamp01(0.26 + 0.46 * v + 0.26 * (und - 0.5));
-          const sc = shade * 3;
-          const seg = Math.floor(sc);
-          const seam = clamp((sc - seg - 0.62) / 0.38, 0, 1);
-          const seamQ = Math.floor(seam * 4 + 0.5) / 4;
-          const dIdx = clamp(seg + ((seamQ > bayerAt(x, y) && seg < 3) ? 1 : 0), 0, 3);
-          if (kDeck >= 0.96 || kDeck > bayerAt(x, y)) this._p(x, y, ramp[dIdx]);
+    // Overcast ceiling: a scalloped deck that descends from the top of the
+    // sky as cover grows past 0.70. Flat cel-shaded strata and a crisp dark
+    // rim along the wavy lower edge (no dithering, no dotted reveal).
+    if (cover > 0.70) {
+      const kDeck = clamp01((cover - 0.70) / 0.24);
+      const S = this.S;
+      for (let x = 0; x < W; x++) {
+        const ux = x / S;
+        const wave = 0.55 * Math.sin(ux * 0.050 + 1.1) + 0.30 * Math.sin(ux * 0.115 + 2.7)
+          + 0.15 * Math.sin(ux * 0.200 + 0.4);
+        const edge = -3 * S + kDeck * (HOR + 10 * S) + wave * (2.5 + 7.0 * kDeck) * S;
+        const yEnd = Math.min(HOR - 1, Math.floor(edge));
+        if (yEnd < 0) continue;
+        // The dark underside rim scales with the deck thickness so a thin
+        // ceiling sliver near cover 0.70 stays light instead of a dark bar.
+        const rimH = Math.min((2.0 + 3.5 * kDeck) * S, Math.max(0, edge) * 0.30);
+        const wob = 0.035 * Math.sin(ux * 0.06 + 0.8) + 0.02 * Math.sin(ux * 0.13 + 2.4);
+        for (let y = 0; y <= yEnd; y++) {
+          const v = y / HOR;
+          let idx = v < 0.24 + wob ? 0 : v < 0.48 + wob ? 1 : v < 0.72 + wob ? 2 : 3;
+          if (edge - y < rimH) idx = 3;
+          this._p(x, y, ramp[idx]);
         }
       }
     }
@@ -1343,6 +1340,8 @@ export class SceneRenderer {
       const inst = this.cloudInstances[i], st = this.cloudState[i];
       const opacity = st.vis;
       if (opacity <= 0.03) continue;
+      // Flat translucent steps while forming/vanishing (no dotted dissolve).
+      const alpha = opacity >= 0.97 ? 1 : clamp(Math.round(opacity * 8) / 8, 0.125, 1);
       const sp = this.cloudSprites[inst.sprite];
       const ww = sp.w, hh = sp.h;
       const x = ((st.pos % (W + ww)) + (W + ww)) % (W + ww) - ww;
@@ -1362,13 +1361,20 @@ export class SceneRenderer {
             if (!sp.mask[idx]) continue;
             const bx = xBase + sx;
             if (bx < 0 || bx >= W) continue;
-            if (opacity < 0.96 && opacity <= bayerAt(bx, yy)) continue;
             const sh = clamp01(sp.shade[idx] + sunBias * sp.nx[idx]);
             let tone = sh < 0.30 ? 0 : sh < 0.72 ? 1 : 2;
             if (deepK > 0.01 && sh > 1 - 0.16 * deepK) tone = 3;
             let c = ramp[tone];
             if (nearSun && rimCol && sp.rim[idx] && rimK > 0.02) c = mix(c, rimCol, rimK);
-            this._p(bx, yy, c);
+            if (alpha >= 1) {
+              this._p(bx, yy, c);
+            } else {
+              const o = (yy * W + bx) * 3;
+              const inv = 1 - alpha;
+              this.buf[o] = this.buf[o] * inv + c[0] * alpha;
+              this.buf[o + 1] = this.buf[o + 1] * inv + c[1] * alpha;
+              this.buf[o + 2] = this.buf[o + 2] * inv + c[2] * alpha;
+            }
           }
         }
         if (wrap === 0 && xBase >= 0 && xBase + ww <= W) break;
@@ -1419,8 +1425,12 @@ export class SceneRenderer {
             c0 = snowCol[0] * 0.92; c1 = snowCol[1] * 0.92; c2 = snowCol[2] * 0.92;
           }
         }
-        if (T.hazeMask[idx]) {
-          c0 = hazeCol[0]; c1 = hazeCol[1]; c2 = hazeCol[2];
+        const hl = T.hazeMask[idx];
+        if (hl) {
+          const hk = hl * 0.2; // flat blend steps: 0.2 / 0.4 / 0.6 / 0.8
+          c0 = c0 * (1 - hk) + hazeCol[0] * hk;
+          c1 = c1 * (1 - hk) + hazeCol[1] * hk;
+          c2 = c2 * (1 - hk) + hazeCol[2] * hk;
         }
         const o = (y * W + x) * 3;
         this.buf[o] = c0; this.buf[o + 1] = c1; this.buf[o + 2] = c2;
@@ -1857,32 +1867,34 @@ export class SceneRenderer {
     for (let dy = 0; dy < hWater; dy++) {
       const y = HOR + dy;
       const dep = dy / Math.max(1, hWater - 1);
-      const scaled = dep * 2;
-      const seg = Math.floor(scaled);
-      const seam = clamp((scaled - seg - 0.58) / 0.42, 0, 1);
-      const seamQ = Math.floor(seam * 4 + 0.5) / 4;
+      // 3 flat water bands: far, mid, near (crisp boundaries, no dithering).
+      const wIdx = dep < 0.5 ? 0 : dep < 0.82 ? 1 : 2;
+      const waterC = wIdx === 0 ? pal.water_far : wIdx === 1 ? pal.water_mid : pal.water_near;
       const srcY = clamp(HOR - 1 - Math.round(dy * 1.08), 0, HOR - 1);
       const rippleRow = (dy % Math.max(3, Math.round(3.5 * S))) === 0;
+      // The lake deepens toward the shore in flat row bands: each band blends
+      // the same mirror reflection with a stronger tint of the band colour.
       const fade = clamp((dep - 0.56) / 0.44 + 0.30 * rain, 0, 1);
       const fadeQ = Math.floor(fade * 4 + 0.5) / 4;
+      const invFade = 1 - fadeQ;
       const slitPeriod = Math.max(4, Math.round(4.5 * S));
       const slitPhase = dy % slitPeriod === 0 && dy >= 2 * S;
       const zigAmp = 1.8 * S * (0.3 + 0.7 * dep);
       for (let x = 0; x < W; x++) {
-        const b4 = bayerAt(x, y);
-        const wIdx = clamp(seg + (seamQ > b4 && seg < 2 ? 1 : 0), 0, 2);
-        const waterC = wIdx === 0 ? pal.water_far : wIdx === 1 ? pal.water_mid : pal.water_near;
         const zig = rippleRow ? Math.round(Math.sin((dy / S) * 0.65 - t * 2.0 + (x / S) * 0.05) * zigAmp) : 0;
         const sx = clamp(x + zig, 0, W - 1);
         const si = (srcY * W + sx) * 3;
         const slits = slitPhase && Math.sin((x / S) * 0.07 + (dy / S) * 0.5 - t * 1.6) > (0.32 - 0.35 * dep);
         const o = (y * W + x) * 3;
-        if (fadeQ > b4 || slits) {
+        if (slits || fadeQ >= 0.999) {
           this.buf[o] = waterC[0]; this.buf[o + 1] = waterC[1]; this.buf[o + 2] = waterC[2];
         } else {
-          this.buf[o] = this.buf[si] * 0.78 + pal.water_mid[0] * 0.22;
-          this.buf[o + 1] = this.buf[si + 1] * 0.78 + pal.water_mid[1] * 0.22;
-          this.buf[o + 2] = this.buf[si + 2] * 0.78 + pal.water_mid[2] * 0.22;
+          const r0 = this.buf[si] * 0.78 + pal.water_mid[0] * 0.22;
+          const r1 = this.buf[si + 1] * 0.78 + pal.water_mid[1] * 0.22;
+          const r2 = this.buf[si + 2] * 0.78 + pal.water_mid[2] * 0.22;
+          this.buf[o] = r0 * invFade + waterC[0] * fadeQ;
+          this.buf[o + 1] = r1 * invFade + waterC[1] * fadeQ;
+          this.buf[o + 2] = r2 * invFade + waterC[2] * fadeQ;
         }
       }
     }
@@ -2149,20 +2161,20 @@ export class SceneRenderer {
       const big = S >= 1.5 ? 1 : 0;
       this._rect(lx, ly, lx + big, ly + big, lamp);
       const rad = Math.max(3, Math.round(4.0 * S));
+      const inner2 = (rad * 0.58) * (rad * 0.58);
       for (let dy = -rad; dy <= rad; dy++) {
         for (let dx = -rad; dx <= rad; dx++) {
           const d2 = dx * dx + dy * dy;
-          if (d2 > 1 && d2 <= rad * rad) {
-            const pyL = ly + dy, pxL = lx + dx;
-            if (pxL >= 0 && pxL < W && pyL >= 0 && pyL < WB) {
-              if ((1.0 - d2 / (rad * rad + 1)) * 0.55 > bayerAt(pxL, pyL)) {
-                const o = (pyL * W + pxL) * 3;
-                this.buf[o] = this.buf[o] * 0.55 + lamp[0] * 0.45;
-                this.buf[o + 1] = this.buf[o + 1] * 0.55 + lamp[1] * 0.45;
-                this.buf[o + 2] = this.buf[o + 2] * 0.55 + lamp[2] * 0.45;
-              }
-            }
-          }
+          if (d2 <= 1 || d2 > rad * rad) continue;
+          const pyL = ly + dy, pxL = lx + dx;
+          if (pxL < 0 || pxL >= W || pyL < 0 || pyL >= WB) continue;
+          // Two clean concentric glow rings (no dotted halo).
+          const k = d2 <= inner2 ? 0.34 : 0.16;
+          const o = (pyL * W + pxL) * 3;
+          const inv = 1 - k;
+          this.buf[o] = this.buf[o] * inv + lamp[0] * k;
+          this.buf[o + 1] = this.buf[o + 1] * inv + lamp[1] * k;
+          this.buf[o + 2] = this.buf[o + 2] * inv + lamp[2] * k;
         }
       }
     }
@@ -2346,9 +2358,16 @@ export class SceneRenderer {
       if (b1 < 0.01 && b2 < 0.01) continue;
       for (let x = 0; x < W; x++) {
         const density = clamp((b1 * wisp1[x] + b2 * wisp2[x]) * cond.fog * 0.74, 0, 0.80);
-        if (density <= 0.01) continue;
-        const q = Math.floor(density * 8) / 8;
-        if (q > bayerAt(x, y)) this._p(x, y, tone);
+        if (density <= 0.06) continue;
+        // Flat translucent layers: quantize the density into 6 steps and
+        // alpha-blend the fog tone over the scene (no dot dithering).
+        const a = Math.floor(density * 6 + 0.5) / 6;
+        if (a <= 0) continue;
+        const o = (y * W + x) * 3;
+        const inv = 1 - a;
+        this.buf[o] = this.buf[o] * inv + tone[0] * a;
+        this.buf[o + 1] = this.buf[o + 1] * inv + tone[1] * a;
+        this.buf[o + 2] = this.buf[o + 2] * inv + tone[2] * a;
       }
     }
   }
@@ -2535,12 +2554,19 @@ export class SceneRenderer {
       if (rb > 0.15) {
         const cx = W * 0.5, cy = HOR + 26 * S, rOut = 80 * S, bw = Math.max(1.5, 1.85 * S);
         const colors = [[255, 102, 92], [255, 166, 88], [255, 226, 118], [126, 214, 138], [98, 202, 236], [104, 148, 242], [168, 118, 224]];
+        // Flat translucent arcs: uniform alpha per frame, no dithering.
+        const alpha = clamp(rb * 0.62, 0, 0.62);
+        const inv = 1 - alpha;
         for (let y = Math.max(0, Math.floor(cy - rOut - 4)); y < HOR - 2; y++) {
           for (let x = 0; x < W; x++) {
             const dist = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
             const band = Math.floor((rOut - dist) / bw);
             if (band < 0 || band >= 7) continue;
-            if (rb * 0.62 > bayerAt(x, y)) this._p(x, y, mix(pal.sky_mid, colors[band], 0.62));
+            const c = colors[band];
+            const o = (y * W + x) * 3;
+            this.buf[o] = this.buf[o] * inv + c[0] * alpha;
+            this.buf[o + 1] = this.buf[o + 1] * inv + c[1] * alpha;
+            this.buf[o + 2] = this.buf[o + 2] * inv + c[2] * alpha;
           }
         }
       }

@@ -12,7 +12,7 @@ Installable PWA (browser + Android) of the `../clima-pomodoro` widget (weather +
 - **Always relative paths** (`./...`): the site lives at `https://<user>.github.io/<repo>/`. Do not use absolute paths `/...`. The service worker resolves the shell with `new URL("./", self.location.href)`.
 - **When changing any shell file, bump `VERSION` in `sw.js`** (e.g. `clima-pomodoro-pwa-v3` → `v4`) to invalidate the SW cache.
 - **Never mutate the base palettes** (`js/palettes.js`, `buildPalettes()`): `blendPal()` and `_adjustPalette()` return copies. (On the desktop app this bug darkened the night to black.)
-- **Transitions are always transient**: never restart smoothing on time/preview jumps; `smoothNow` chases `nowPseudo`, `smoothCond` interpolates weather with τ≈1–2 s. Clouds enter from the left edge + Bayer dissolve; nothing pops in.
+- **Transitions are always transient**: never restart smoothing on time/preview jumps; `smoothNow` chases `nowPseudo`, `smoothCond` interpolates weather with τ≈1–2 s. Clouds enter from the left edge; forming/vanishing clouds use flat quantized alpha steps (no dot dithering); nothing pops in.
 - **City time = “pseudo-UTC” ms**: `Date.now() + utcOffsetSeconds*1000`; read with `getUTC*` (`pseudoParts`). Do not use the browser time zone for city logic.
 - **WMO → conditions** (`js/weather.js`) must stay identical to `../clima-pomodoro/weather.py`: weather parameters stay the same; `describeWeather()` labels are localized English/Spanish (`lang` param, default `en`), `formatCityDate()` too (e.g. “Fri 25 Dec” / “vie 25 dic”). `cloudForCode()` returns typical coverage per code (do not inherit the current cloud cover).
 - **Rainbow/sun shower** only if `cond.precipProb >= 0.60` + sun + cloud 0.18–0.82 + no rain/snow/fog.
