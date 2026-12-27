@@ -12,6 +12,10 @@ import {
   saveWeatherCache, loadWeatherCache,
 } from "../js/weather.js";
 import { PomodoroTimer } from "../js/pomodoro.js";
+import {
+  CROP_IDS, MAX_STAGE, CROP_POOLS, cropPoolForMonth, cropForDay,
+  emptyGarden, sanitizeGardenState, gardenAfterWork,
+} from "../js/conuco.js";
 import { buildPalettes, blendPal, PALETTE_NAMES, PALETTE_KEYS, BASE_PALETTES_HEX } from "../js/palettes.js";
 import {
   moonPhaseFraction, sceneCanvasSize, layoutModeFor,
@@ -418,14 +422,19 @@ test("sceneActivities setting default and sanitizing", () => {
 test("persistent conuco storage", () => {
   const mem = new Map();
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v), removeItem: (k) => mem.delete(k) };
-  assert.equal(loadGarden(storage).sessions, 0);
-  saveGarden({ sessions: 2.7 }, storage);
+  assert.deepEqual(loadGarden(storage), emptyGarden());
+  const saved = saveGarden({ crop: "maiz", stage: 2, plantedDay: "2026-05-10", lastGrowDay: "2026-05-11", lastCrop: "aji" }, storage);
   assert.ok(mem.has(GARDEN_KEY));
-  assert.equal(loadGarden(storage).sessions, 3);
-  assert.equal(sanitizeGarden({ sessions: -5 }).sessions, 0);
-  assert.equal(sanitizeGarden({ sessions: "abc" }).sessions, 0);
-  assert.equal(sanitizeGarden({ sessions: 9999 }).sessions, 500);
-  assert.equal(sanitizeGarden(null).sessions, 0);
+  assert.deepEqual(loadGarden(storage), saved);
+  assert.deepEqual(saved, { crop: "maiz", stage: 2, plantedDay: "2026-05-10", lastGrowDay: "2026-05-11", lastCrop: "aji" });
+  // Legacy { sessions } states and invalid values reset to an empty garden.
+  assert.deepEqual(sanitizeGarden({ sessions: 3 }), emptyGarden());
+  assert.deepEqual(sanitizeGarden(null), emptyGarden());
+  assert.deepEqual(sanitizeGarden({ crop: "maiz", stage: 9, plantedDay: "2026-05-10", lastGrowDay: "2026-05-10" }).stage, MAX_STAGE);
+  assert.deepEqual(sanitizeGarden({ crop: "unknown", stage: 2, plantedDay: "2026-05-10" }), emptyGarden());
+  // A crop without a valid day anchor cannot be tracked.
+  assert.deepEqual(sanitizeGarden({ crop: "maiz", stage: 2 }), emptyGarden());
+  assert.equal(sanitizeGarden({ crop: "maiz", stage: 2, plantedDay: "2026-05-10" }).lastGrowDay, "2026-05-10");
 });
 test("lake weather guard: no boat in storms, heavy rain, snow or fog", () => {
   const c = (o) => ({ rain: 0, snow: 0, fog: 0, thunder: false, ...o });
@@ -467,6 +476,78 @@ test("pomodoroSpot rotates through all lake spots across boat sessions", () => {
   for (const s of ids.map((_, i) => pomodoroSpot(i * 2))) {
     assert.ok(s.x > 40 && s.x < 160 && s.depth > 0.2 && s.depth < 0.7);
   }
+});
+console.log("conuco: seasonal pools and multi-day growth");
+test("seasonal pools: 3 crops per month, 8 crops overall, daily rotation", () => {
+  assert.equal(CROP_IDS.length, 8);
+  assert.equal(CROP_POOLS.length, 12);
+  const seen = new Set();
+  for (let m = 1; m <= 12; m++) {
+    const pool = cropPoolForMonth(m);
+    assert.equal(pool.length, 3);
+    for (const id of pool) {
+      assert.ok(CROP_IDS.includes(id));
+      seen.add(id);
+    }
+    // Deterministic and consecutive days rotate to a different crop.
+    const days = [10, 11, 12, 13, 14, 15];
+    const picks = days.map((d) => cropForDay(2026, m, d));
+    for (let i = 0; i < picks.length; i++) {
+      assert.ok(pool.includes(picks[i]));
+      assert.equal(picks[i], cropForDay(2026, m, days[i]));
+      if (i > 0) assert.notEqual(picks[i], picks[i - 1]);
+    }
+  }
+  assert.equal(seen.size, 8);
+  assert.deepEqual(cropPoolForMonth(5), ["maiz", "platano", "name"]);
+  assert.deepEqual(cropPoolForMonth(12), ["caraota", "aji", "girasol"]);
+  assert.deepEqual(cropPoolForMonth(13), CROP_POOLS[11]); // clamps to December
+  // `avoid` skips the crop just harvested.
+  for (let d = 1; d <= 28; d++) {
+    const first = cropForDay(2026, 5, d);
+    const second = cropForDay(2026, 5, d, first);
+    assert.notEqual(second, first);
+  }
+});
+test("conuco growth: sow, one stage per day, ripe at day 4, harvest clears", () => {
+  const day = (n) => `2026-05-${String(n).padStart(2, "0")}`;
+  const info = (n) => ({ dateKey: day(n), year: 2026, month: 5, day: n });
+  let g = emptyGarden();
+  // Other work variants do not touch the garden.
+  g = gardenAfterWork(g, { activity: "boat", ...info(1) });
+  g = gardenAfterWork(g, { activity: "pier", ...info(1) });
+  g = gardenAfterWork(g, { activity: "shelter", ...info(1) });
+  assert.deepEqual(g, emptyGarden());
+  // Day 1: conuco session sows the crop of the day.
+  g = gardenAfterWork(g, { activity: "conuco", ...info(1) });
+  assert.equal(g.stage, 1);
+  assert.equal(g.crop, cropForDay(2026, 5, 1));
+  assert.equal(g.plantedDay, day(1));
+  assert.equal(g.lastGrowDay, day(1));
+  // Same day: another conuco session tends, but does not advance growth.
+  g = gardenAfterWork(g, { activity: "conuco", ...info(1) });
+  assert.equal(g.stage, 1);
+  // Day 2, 3, 4: one stage per day with a conuco session.
+  g = gardenAfterWork(g, { activity: "conuco", ...info(2) });
+  assert.equal(g.stage, 2);
+  g = gardenAfterWork(g, { activity: "conuco", ...info(3) });
+  assert.equal(g.stage, 3);
+  // A ripe crop ignores further conuco tending (it waits for harvest).
+  g = gardenAfterWork(g, { activity: "conuco", ...info(4) });
+  assert.equal(g.stage, MAX_STAGE);
+  g = gardenAfterWork(g, { activity: "conuco", ...info(5) });
+  assert.equal(g.stage, MAX_STAGE);
+  // Harvest before ripe (should not happen) leaves the crop untouched.
+  let unripe = gardenAfterWork(emptyGarden(), { activity: "conuco", ...info(1) });
+  assert.equal(gardenAfterWork(unripe, { activity: "harvest", ...info(1) }).stage, 1);
+  // Harvesting a ripe crop clears the bed and remembers the crop.
+  const crop = g.crop;
+  const after = gardenAfterWork(g, { activity: "harvest", ...info(5) });
+  assert.deepEqual(after, { ...emptyGarden(), lastCrop: crop });
+  // The next sowing avoids the just-harvested crop.
+  const next = gardenAfterWork(after, { activity: "conuco", ...info(5) });
+  assert.equal(next.stage, 1);
+  assert.notEqual(next.crop, crop);
 });
 test("conuco growth stages from completed work sessions", () => {
   assert.deepEqual([0, 1, 2, 3, 4, 5].map((s) => gardenStage(s, 4)), [0, 1, 2, 3, 3, 3]);

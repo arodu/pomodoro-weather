@@ -1,6 +1,8 @@
 // Persistent configuration in localStorage.
 // Pure module (no DOM) so it can be tested with Node.
 
+import { sanitizeGardenState, emptyGarden } from "./conuco.js";
+
 export const STORAGE_PREFIX = "clima-pomodoro-pwa";
 export const CONFIG_KEY = `${STORAGE_PREFIX}:config:v1`;
 export const WEATHER_CACHE_KEY = `${STORAGE_PREFIX}:weather:v1`;
@@ -135,24 +137,24 @@ export function sanitizeConfig(input) {
   return out;
 }
 
-// Persistent conuco state: work sessions completed since the last harvest.
+// Persistent conuco state (crop, stage 0..4, planted/last growth day, last
+// harvested crop). Legacy { sessions } states are reset to an empty garden.
 export function sanitizeGarden(input) {
-  const n = isObj(input) ? Number(input.sessions) : 0;
-  return { sessions: Number.isFinite(n) ? Math.max(0, Math.min(500, Math.round(n))) : 0 };
+  return sanitizeGardenState(input);
 }
 
 export function loadGarden(storage) {
   const st = getStorage(storage);
-  if (!st) return sanitizeGarden(null);
+  if (!st) return emptyGarden();
   try {
-    return sanitizeGarden(JSON.parse(st.getItem(GARDEN_KEY) || "null"));
+    return sanitizeGardenState(JSON.parse(st.getItem(GARDEN_KEY) || "null"));
   } catch {
-    return sanitizeGarden(null);
+    return emptyGarden();
   }
 }
 
 export function saveGarden(garden, storage) {
-  const clean = sanitizeGarden(garden);
+  const clean = sanitizeGardenState(garden);
   const st = getStorage(storage);
   if (st) {
     try {
