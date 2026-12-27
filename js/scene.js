@@ -12,6 +12,9 @@
 //    lunar halo/veil/eclipse, crepuscular rays, heat lightning, sun shower,
 //    fish jump, wind gusts, fog opening, snow accumulation, garland, bats,
 //    V flock, araguaney petals
+//  - pomodoro activities: fisherman on the boat/pier, weather shelter under
+//    the cabin eave, dock rest during breaks and a persistent conuco harvested
+//    on long breaks; dynamic ripple-ring wake along the boat's path
 //  - smooth weather and time transitions (never jumps; clouds enter from the edge)
 // Rule: NEVER mutate the base palettes.
 
@@ -84,6 +87,55 @@ function cycleWindow(label, t, period, duration, chance, dateKey) {
   const start = rng() * Math.max(1e-4, period - duration);
   if (roll >= chance || !(local >= start && local < start + duration)) return { p: null, rng, cycle };
   return { p: (local - start) / duration, rng, cycle };
+}
+
+// ------------------------------------------------------------ pomodoro scene
+// Weather guard shared by the ambient boat and the pomodoro trips: never a
+// boat on the lake during storms, heavy rain, snow or fog.
+export function lakeWeatherOk(cond) {
+  return !!(cond && cond.rain < 0.60 && !cond.thunder && cond.snow < 0.38 && cond.fog < 0.65);
+}
+
+// Classic-logical fishing spots spread across the lake (x in 0..210,
+// depth = fraction of the water below the horizon).
+const FISHING_SPOTS = [
+  { id: "center", x: 96,  depth: 0.43 },
+  { id: "cove",   x: 58,  depth: 0.48 },
+  { id: "shore",  x: 148, depth: 0.43 },
+  { id: "morros", x: 108, depth: 0.52 },
+  { id: "pool",   x: 76,  depth: 0.62 },
+  { id: "dock",   x: 99,  depth: 0.30 },
+];
+
+// Deterministic spot rotation per work session: boat sessions (even work
+// indexes) visit every spot before repeating (step 5 is coprime with 6).
+export function pomodoroSpot(workIndex) {
+  const n = Math.max(0, Math.floor((Number(workIndex) || 0) / 2));
+  return FISHING_SPOTS[(n * 5) % FISHING_SPOTS.length];
+}
+
+// Scene activity tied to the pomodoro state:
+//  - work (lake OK): boat on even sessions, pier on odd sessions (alternating)
+//  - work (bad weather): sheltered under the cabin eave (lantern + nets)
+//  - long break: harvest the conuco if it has grown, else rest on the dock
+//  - short break: rest on the dock
+// Returns null when the timer is inactive or scene activities are disabled.
+export function pomodoroActivity(pomo, cond) {
+  if (!pomo || !pomo.enabled || !pomo.active) return null;
+  if (pomo.mode === "work") {
+    if (!lakeWeatherOk(cond)) return "shelter";
+    return (Number(pomo.completedWork) || 0) % 2 === 0 ? "boat" : "pier";
+  }
+  if (pomo.mode === "longBreak") return (Number(pomo.sessions) || 0) > 0 ? "harvest" : "rest";
+  return "rest";
+}
+
+// Conuco growth stage 0..3 (bare, sprouts, green stalks, golden ripe) from
+// the number of completed work sessions in the current cycle.
+export function gardenStage(sessions, interval) {
+  const n = Math.max(1, Math.round(Number(interval) || 4));
+  const done = Math.max(0, Number(sessions) || 0);
+  return Math.min(3, Math.floor((done / n) * 4 + 1e-9));
 }
 
 // Ambient events (port of the desktop ambient.py): deterministic windows
@@ -246,6 +298,14 @@ export class SceneRenderer {
     this.amb = null;
     this._ambLastT = null;
     this.snowAccum = 0;
+
+    // Pomodoro-driven boat, dynamic ripple wake and conuco
+    this._boatPose = null;   // last drawn boat pose (return animation + wake)
+    this._returning = null;  // boat rowing back to the dock after an interruption
+    this._wakeRings = [];    // expanding ripple rings along the boat's path
+    this._wakeLast = null;   // last wake spawn { x, y, t }
+    this._wakeSpawnT = -9;   // time of the last spawned ring (rate cap)
+    this._wakeSide = 1;
 
     // Deterministic particles / events
     this._initStars();
@@ -781,7 +841,8 @@ export class SceneRenderer {
       { x: X(157), base: HOR + Math.round(2 * S), h: Math.round(21 * S), lean: -3.0 * S, phase: 0.4, amp: 0.7 },
       { x: X(190), base: HOR + Math.round(2 * S), h: Math.round(25 * S), lean: 4.0 * S, phase: 2.1, amp: 0.8 },
     ];
-    this.shoreBushes = [[159, 5], [166, 6], [173, 5], [181, 7], [189, 5], [197, 6], [204, 5]].map(([bx, bw]) => ({
+    // (159 and 166 stay clear for the conuco plot next to the cabin)
+    this.shoreBushes = [[173, 5], [181, 7], [189, 5], [197, 6], [204, 5]].map(([bx, bw]) => ({
       x: X(bx), base: HOR - 1, bw: Math.max(3, Math.round(bw * S)),
     }));
 
@@ -1191,7 +1252,8 @@ export class SceneRenderer {
       };
     }
     this.bandColor = pal.band;
-    this.cur = { env, cond, pal, rawPal, sun, moon, nightW, daylight, t, now: this.smoothNow, amb };
+    const pomo = env.pomo || null;
+    this.cur = { env, cond, pal, rawPal, sun, moon, nightW, daylight, t, now: this.smoothNow, amb, pomo };
     this._clearBuf(pal);
     this._drawSky();
     if (nightW > 0.05 && cond.cloud < 0.95 && cond.fog < 0.65) this._drawStars();
@@ -2105,18 +2167,20 @@ export class SceneRenderer {
     }
     // Dark shore lip under the right grove (continues across the right extension)
     this._rect(X(158), HOR, W - 1, HOR + Math.max(1, this.px(1)), pal.tree_dark);
-    // 2. Single boat actor (tied, crossing or fishing mid-lake)
+    // 2. Conuco plot next to the cabin (persistent garden tied to the pomodoro)
+    this._drawGarden();
+    // 3. Single boat actor (tied, crossing, fishing or pomodoro trip) + wake
     this._drawBoatActor();
-    // 3. Occasional fish jump with clean ripple rings
+    // 4. Occasional fish jump with clean ripple rings
     this._drawFish();
   }
 
-  _rippleRing(sx, sy, prog, ringHi, ringLo, dashed = true) {
+  _rippleRing(sx, sy, prog, ringHi, ringLo, dashed = true, scale = 1) {
     const HOR = this.HOR, WB = this.WB, S = this.S, W = this.W;
     if (!(sy > HOR && sy < WB) || prog <= 0 || prog > 1) return;
     const depScale = (0.55 + 0.78 * ((sy - HOR) / Math.max(1, WB - HOR))) * S;
-    const rx = Math.max(1, Math.round((1.0 + 6.2 * prog) * depScale));
-    const ry = Math.max(1, Math.round((0.45 + 1.7 * prog) * depScale));
+    const rx = Math.max(1, Math.round((1.0 + 6.2 * prog) * depScale * scale));
+    const ry = Math.max(1, Math.round((0.45 + 1.7 * prog) * depScale * scale));
     const col = prog < 0.34 ? ringHi : ringLo;
     const steps = Math.max(10, rx * 4);
     for (let k = 0; k < steps; k++) {
@@ -2135,20 +2199,23 @@ export class SceneRenderer {
     return u * u * (3 - 2 * u);
   }
 
-  // Deterministic boat plan (same desktop cycle: 330 s, 150 s voyage)
+  // Deterministic boat plan (same desktop cycle: 330 s, 150 s voyage).
+  // Picks one of the lake spots so it no longer always fishes in the center.
   _boatPlan(t) {
     const { cond, now } = this.cur;
-    if (!(cond.rain < 0.60 && !cond.thunder && cond.snow < 0.38 && cond.fog < 0.65)) return null;
+    if (!lakeWeatherOk(cond)) return null;
     const pp = pseudoParts(now);
     const dateKey = `${pp.year}-${String(pp.month).padStart(2, "0")}-${String(pp.day).padStart(2, "0")}`;
     const win = cycleWindow("boat_voyage", t, 330.0, 150.0, 0.84, dateKey);
     if (win.p === null) return null;
-    const S = this.S, W = this.W, HOR = this.HOR;
+    const S = this.S, W = this.W, HOR = this.HOR, WB = this.WB;
     const rng = win.rng;
     const cyc = win.cycle;
     const modeRoll = rng();
-    const targetX = (this.X0 + 92.0 + rng() * 20.0) * S;   // 92..112 classic logical
-    const targetY = HOR + (22.0 + rng() * 3.0) * S;         // 118..121 classic logical
+    const spot = FISHING_SPOTS[Math.floor(rng() * FISHING_SPOTS.length)];
+    const targetX = clamp(this.tx(spot.x), 8 * S, W - 8 * S);
+    const limit = this.terrain.waterLimitY[clamp(Math.round(targetX), 0, W - 1)] - 8 * S;
+    const targetY = clamp(HOR + spot.depth * (WB - HOR), HOR + 6 * S, Math.max(HOR + 6 * S, limit));
     const bobPhase = rng() * Math.PI * 2;
     const fishing = modeRoll < 0.68;
     if (!fishing) {
@@ -2158,7 +2225,7 @@ export class SceneRenderer {
       const by = HOR + (11.0 + Math.sin(t * 1.5 + cyc * 0.7) * 0.8) * S;
       return {
         mode: "crossing", x: bx, y: by, facing: direction,
-        rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55, wakeDir: direction,
+        rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55,
       };
     }
     const homeX = (this.X0 + 104.5) * S, homeY = HOR + 3.0 * S;
@@ -2170,7 +2237,7 @@ export class SceneRenderer {
         mode: "fishing", stage: "out", facing,
         x: homeX + (targetX - homeX) * u,
         y: homeY + (targetY - homeY) * u + Math.sin(t * 2.4 + bobPhase) * 0.5 * S,
-        rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55, wakeDir: facing,
+        rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55,
       };
     }
     if (win.p < f1) {
@@ -2180,7 +2247,7 @@ export class SceneRenderer {
       return {
         mode: "fishing", stage: "fish", facing,
         x: targetX, y: targetY + Math.sin(t * 1.35 + bobPhase) * 0.55 * S,
-        rower: true, rowing: false, oarAng: 0, wakeDir: 0,
+        rower: true, rowing: false, oarAng: 0,
         bite: Math.max(0, bite),
         anchoring: ft >= 0 && ft < 2.0, anchorProg: ft / 2.0, ft,
       };
@@ -2190,7 +2257,7 @@ export class SceneRenderer {
       mode: "fishing", stage: "back", facing: -facing,
       x: targetX + (homeX - targetX) * u,
       y: targetY + (homeY - targetY) * u + Math.sin(t * 2.4 + bobPhase) * 0.5 * S,
-      rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55, wakeDir: -facing,
+      rower: true, rowing: true, oarAng: Math.sin(t * 3.2 + cyc) * 0.55,
     };
   }
 
@@ -2222,7 +2289,7 @@ export class SceneRenderer {
     }
   }
 
-  _drawRowboat(bx, by, facing = 1, rower = false, rowing = false, oarAng = 0, wakeDir = 0, lantern = 0) {
+  _drawRowboat(bx, by, facing = 1, rower = false, rowing = false, oarAng = 0, lantern = 0) {
     const { pal } = this.cur;
     const S = this.S, W = this.W, HOR = this.HOR, WB = this.WB, T = this.terrain;
     const bxi = Math.round(bx), byi = Math.round(by);
@@ -2245,20 +2312,11 @@ export class SceneRenderer {
         this._rect(bxi - rw, ry, bxi + rw, ry, idxR === 0 ? reflDk : pal.water_near);
       }
     }
-    // Thin water strokes at bow and stern
+    // Thin water strokes at bow and stern (the dynamic wake is drawn by
+    // _drawWake below the hull, along the path the boat passed)
     for (const sideS of [-1, 1]) {
       const rxW = bxi + sideS * (hwTop + 2);
       if (rxW >= 0 && rxW < W && byi + 1 < WB) this._p(rxW, byi + 1, pal.ripple);
-    }
-    // Clean directional wake
-    if (wakeDir !== 0) {
-      const nWake = Math.max(10, Math.round(13 * S));
-      for (let st = 1; st < nWake; st++) {
-        if (st % 3 === 2) continue;
-        const wx = bxi - wakeDir * (hwTop + 2 + st);
-        const wy = byi + 1 + (Math.floor(st / 3) % 2);
-        if (wx >= 0 && wx < W && wy > HOR && wy < Math.min(WB, T.waterLimitY[wx])) this._p(wx, wy, pal.ripple);
-      }
     }
     if (rower) {
       const rcol = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
@@ -2274,60 +2332,164 @@ export class SceneRenderer {
     if (lantern > 0.05) {
       const lx = bxi + facing * hwTop;
       const ly = byi - Math.max(2, Math.round(2 * S));
-      const lamp = pal.house_window_lit;
-      const big = S >= 1.5 ? 1 : 0;
-      this._rect(lx, ly, lx + big, ly + big, lamp);
-      const rad = Math.max(3, Math.round(4.0 * S));
-      const inner2 = (rad * 0.58) * (rad * 0.58);
-      for (let dy = -rad; dy <= rad; dy++) {
-        for (let dx = -rad; dx <= rad; dx++) {
-          const d2 = dx * dx + dy * dy;
-          if (d2 <= 1 || d2 > rad * rad) continue;
-          const pyL = ly + dy, pxL = lx + dx;
-          if (pxL < 0 || pxL >= W || pyL < 0 || pyL >= WB) continue;
-          // Two clean concentric glow rings (no dotted halo).
-          const k = d2 <= inner2 ? 0.34 : 0.16;
-          const o = (pyL * W + pxL) * 3;
-          const inv = 1 - k;
-          this.buf[o] = this.buf[o] * inv + lamp[0] * k;
-          this.buf[o + 1] = this.buf[o + 1] * inv + lamp[1] * k;
-          this.buf[o + 2] = this.buf[o + 2] * inv + lamp[2] * k;
-        }
+      this._drawLampGlow(lx, ly, pal.house_window_lit);
+    }
+  }
+
+  // Warm two-ring lamp glow (boat lantern, dock post, cabin eave shelter).
+  _drawLampGlow(lx, ly, lamp) {
+    const S = this.S, W = this.W, H = this.H;
+    const big = S >= 1.5 ? 1 : 0;
+    this._rect(lx, ly, lx + big, ly + big, lamp);
+    const rad = Math.max(3, Math.round(4.0 * S));
+    const inner2 = (rad * 0.58) * (rad * 0.58);
+    for (let dy = -rad; dy <= rad; dy++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        const d2 = dx * dx + dy * dy;
+        if (d2 <= 1 || d2 > rad * rad) continue;
+        const pyL = ly + dy, pxL = lx + dx;
+        if (pxL < 0 || pxL >= W || pyL < 0 || pyL >= H) continue;
+        // Two clean concentric glow rings (no dotted halo).
+        const k = d2 <= inner2 ? 0.34 : 0.16;
+        this._blendPx(pxL, pyL, lamp, k);
       }
     }
   }
 
-  _drawBoatActor() {
-    const { pal, sun, t, now } = this.cur;
-    const S = this.S, HOR = this.HOR;
-    const plan = this._boatPlan(t);
-    const hour = pseudoParts(now).hour;
-    const lantern = (!sun || sun.elev < 0.16 || hour >= 19 || hour <= 6) ? 1 : 0;
-    if (!plan) {
-      const bx = (this.X0 + 104.5 + Math.sin(t * 0.45) * 0.8) * S;
-      const by = HOR + (3.0 + Math.sin(t * 1.15 + 0.6) * 0.35) * S;
-      this._drawRowboat(bx, by, 1, false, false, 0, 0, 0);
-      const bxi = Math.round(bx), byi = Math.round(by);
-      const hwTop = Math.max(5, Math.round(5.6 * S));
-      const rope = lin2(pal.dock_dark, 0.75, pal.band, 0.25);
-      this._line(bxi + hwTop + 1, byi - 1, Math.round(this.tx(113)), HOR, rope);
-      return;
+  // Dynamic wake: reuses the rain ripple ring along the boat's path. Rings
+  // open and fade where the boat passed (no fixed strokes attached to the hull).
+  _drawWake(t, pose) {
+    const { pal } = this.cur;
+    const S = this.S, HOR = this.HOR, WB = this.WB, W = this.W, T = this.terrain;
+    const rings = this._wakeRings;
+    // Timeline scrub / t restart: drop the old trail instead of bridging it.
+    if (this._wakeLast && t < this._wakeLast.t - 0.5) {
+      rings.length = 0;
+      this._wakeLast = null;
     }
-    const { x: bx, y: by, facing } = plan;
-    this._drawRowboat(bx, by, facing, plan.rower, plan.rowing, plan.oarAng || 0, plan.wakeDir || 0, lantern);
-    if (plan.mode !== "fishing" || plan.stage !== "fish") return;
-    const bxi = Math.round(bx), byi = Math.round(by);
+    if (pose && pose.moving) {
+      const prev = this._wakeLast;
+      if (!prev) {
+        this._wakeLast = { x: pose.x, y: pose.y, t };
+      } else {
+        const dx = pose.x - prev.x, dy = pose.y - prev.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 30 * S) {
+          // Cycle / teleport jump: never draw a trail across the lake.
+          this._wakeLast = { x: pose.x, y: pose.y, t };
+        } else {
+          const step = Math.max(1.4, 1.8 * S);
+          let rem = dist;
+          let px = prev.x, py = prev.y;
+          let spawned = false;
+          while (rem >= step) {
+            // Rate cap: fast returns still leave separated rings (not a foam band).
+            if (t - this._wakeSpawnT < 0.28) break;
+            const k = step / rem;
+            px += (pose.x - px) * k;
+            py += (pose.y - py) * k;
+            rem -= step;
+            spawned = true;
+            this._wakeSpawnT = t;
+            const side = (this._wakeSide = -this._wakeSide);
+            // Spawn just behind the stern, on the path the boat already passed.
+            const wx = Math.round(px - pose.facing * 5.0 * S + side * 0.8 * S);
+            const wy = Math.round(py + 1.2 * S);
+            const xi = clamp(wx, 0, W - 1);
+            if (wx >= 2 && wx < W - 2 && wy > HOR + 1 && wy < Math.min(WB - 1, T.waterLimitY[xi] - 1)) {
+              rings.push({ x: wx, y: wy, t0: t, life: 2.6 + (side > 0 ? 0.3 : 0), scale: 0.95 });
+            }
+          }
+          // Keep the last spawn point (not the boat) so slow rowing still
+          // accumulates distance across frames until the next ring fits.
+          if (spawned) this._wakeLast = { x: px, y: py, t };
+          else prev.t = t;
+        }
+      }
+    } else {
+      this._wakeLast = null;
+    }
+    if (!rings.length) return;
+    const ringHi = lin2(pal.water_light, 0.62, pal.ripple, 0.38);
+    const ringLo = lin2(pal.ripple, 0.82, pal.water_mid, 0.18);
+    let w = 0;
+    for (let i = 0; i < rings.length; i++) {
+      const rg = rings[i];
+      const age = t - rg.t0;
+      if (age < 0) { rings[w++] = rg; continue; }
+      const prog = age / rg.life;
+      if (prog >= 1) continue;
+      this._rippleRing(rg.x, rg.y, prog, ringHi, ringLo, true, rg.scale);
+      rings[w++] = rg;
+    }
+    rings.length = w;
+  }
+
+  // Pomodoro work trip: rows from the dock (or the current position) to the
+  // session's spot, fishes through the middle and rows back before the end.
+  _pomodoroBoatPlan(t, pomo, prevPose, homeX, homeY, S) {
+    const T = this.terrain, W = this.W, HOR = this.HOR, WB = this.WB;
+    const workIndex = Math.max(0, Math.floor(Number(pomo.completedWork) || 0));
+    const spot = pomodoroSpot(workIndex);
+    const tx = clamp(this.tx(spot.x), 8 * S, W - 8 * S);
+    const limit = T.waterLimitY[clamp(Math.round(tx), 0, W - 1)] - 8 * S;
+    const ty = clamp(HOR + spot.depth * (WB - HOR), HOR + 6 * S, Math.max(HOR + 6 * S, limit));
+    const useOrigin = prevPose && prevPose.kind !== "moored" && prevPose.kind !== "boat"
+      && (Math.abs(prevPose.x - homeX) > 4 * S || Math.abs(prevPose.y - homeY) > 3 * S);
+    const startX = useOrigin ? prevPose.x : homeX;
+    const startY = useOrigin ? prevPose.y : homeY;
+    const u = clamp(Number(pomo.progress) || 0, 0, 1);
+    const durSec = Math.max(10, Number(pomo.duration) || 1500);
+    const distLogical = Math.hypot(tx - homeX, ty - homeY) / Math.max(0.001, S);
+    const travelSec = clamp(8 + distLogical * 0.30, 10, 30);
+    const travelFrac = clamp(travelSec / durSec, 0.04, 0.36);
+    const paused = !!pomo.paused;
+    const bobPhase = 1.3;
+    const faceOut = tx >= startX ? 1 : -1;
+    if (u < travelFrac) {
+      const k = this._boatEase(u / travelFrac);
+      return {
+        mode: "pomodoro", stage: "out", facing: faceOut, outFacing: faceOut,
+        x: startX + (tx - startX) * k,
+        y: startY + (ty - startY) * k + Math.sin(t * 2.4 + bobPhase) * 0.4 * S,
+        rower: true, rowing: !paused, oarAng: paused ? 0 : Math.sin(t * 3.2) * 0.55,
+        waking: !paused, paused,
+      };
+    }
+    if (u <= 1 - travelFrac) {
+      const ft = (u - travelFrac) * durSec;
+      const bp = (ft + 1.2) % 7.5;
+      const bite = paused ? 0 : (bp < 1.5 ? Math.sin((Math.PI * bp) / 1.5) : 0);
+      return {
+        mode: "pomodoro", stage: "fish", facing: faceOut,
+        x: tx, y: ty + (paused ? 0 : Math.sin(t * 1.35 + bobPhase) * 0.55 * S),
+        rower: true, rowing: false, oarAng: 0, waking: false, paused,
+        bite: Math.max(0, bite),
+        anchoring: !paused && ft >= 0 && ft < 2.0, anchorProg: ft / 2.0,
+      };
+    }
+    const k = this._boatEase((u - (1 - travelFrac)) / travelFrac);
+    return {
+      mode: "pomodoro", stage: "back", facing: tx >= homeX ? -1 : 1, outFacing: faceOut,
+      x: tx + (homeX - tx) * k,
+      y: ty + (homeY - ty) * k + Math.sin(t * 2.4 + bobPhase) * 0.4 * S,
+      rower: true, rowing: !paused, oarAng: paused ? 0 : Math.sin(t * 3.2) * 0.55,
+      waking: !paused, paused,
+    };
+  }
+
+  _drawBoatFishing(plan, bxi, byi, facing, t, pal, S) {
     const ringHi = lin2(pal.water_light, 0.80, pal.ripple, 0.20);
     const ringLo = pal.ripple;
     if (plan.anchoring) {
       const ap = clamp(plan.anchorProg, 0.05, 0.95);
       this._rippleRing(bxi, byi + Math.max(2, Math.round(3 * S)), ap, ringHi, ringLo);
     }
-    const bite = plan.bite || 0;
+    const bite = plan.paused ? 0 : (plan.bite || 0);
     const tipX = bxi + Math.round(facing * 12 * S);
     const tipY = byi - Math.round(8 * S);
     this._line(bxi + facing, byi - Math.round(4 * S), tipX, tipY, pal.boat_dark);
-    const bobX = tipX + Math.round(Math.sin(t * 1.3) * 0.6 * S);
+    const bobX = tipX + Math.round((plan.paused ? 0 : Math.sin(t * 1.3)) * 0.6 * S);
     const bobY = byi + Math.round((4 + bite * 1.4) * S);
     const lineC = lin2(pal.house_trim, 0.55, pal.band, 0.45);
     this._line(tipX, tipY, bobX, bobY - 1, lineC);
@@ -2340,6 +2502,332 @@ export class SceneRenderer {
         for (const [dx, dy] of [[-2, -2], [-1, -3], [0, -2]]) this._p(bobX + dx, bobY + dy, fc);
       }
     }
+  }
+
+  _drawBoatActor() {
+    const { pal, sun, t, now, pomo, cond } = this.cur;
+    const S = this.S, HOR = this.HOR;
+    const homeX = this.tx(104.5), homeY = HOR + 3.0 * S;
+    const hour = pseudoParts(now).hour;
+    const lantern = (!sun || sun.elev < 0.16 || hour >= 19 || hour <= 6) ? 1 : 0;
+    const activity = pomodoroActivity(pomo, cond);
+    const prevPose = this._boatPose;
+    const isAway = (p) => !!p && p.kind !== "moored"
+      && (Math.abs(p.x - homeX) > 4 * S || Math.abs(p.y - homeY) > 3 * S)
+      // An ambient crossing that already left the canvas needs no return.
+      && !(p.kind === "ambient" && (p.x < 0 || p.x > this.W));
+    // Interrupted pomodoro trip (reset, weather turn, end of work): row back
+    // to the dock in a few seconds instead of teleporting.
+    if (activity !== "boat" && !this._returning && isAway(prevPose)) {
+      const distLogical = Math.hypot(homeX - prevPose.x, homeY - prevPose.y) / Math.max(0.001, S);
+      this._returning = {
+        x0: prevPose.x, y0: prevPose.y, t0: t,
+        dur: clamp(1.5 + distLogical * 0.045, 2.0, 4.5),
+        facing: homeX >= prevPose.x ? 1 : -1,
+      };
+    }
+    let plan = null;
+    if (activity === "boat") {
+      this._returning = null;
+      plan = this._pomodoroBoatPlan(t, pomo, prevPose, homeX, homeY, S);
+    } else if (this._returning) {
+      const r = this._returning;
+      const u = this._boatEase((t - r.t0) / r.dur);
+      if (u >= 1) {
+        this._returning = null;
+      } else {
+        plan = {
+          mode: "return", x: r.x0 + (homeX - r.x0) * u,
+          y: r.y0 + (homeY - r.y0) * u + Math.sin(t * 2.4) * 0.35 * S,
+          facing: r.facing, rower: true, rowing: true,
+          oarAng: Math.sin(t * 3.2) * 0.55, waking: true,
+        };
+      }
+    }
+    if (!plan && !this._returning && !activity) {
+      plan = this._boatPlan(t);
+      if (plan) plan.waking = !!plan.rowing;
+    }
+    // Dynamic ripple-ring wake goes under the hull, along the passed path.
+    this._drawWake(t, plan && plan.waking ? { x: plan.x, y: plan.y, facing: plan.facing, moving: true } : null);
+
+    let bx, by, facing;
+    if (plan) {
+      bx = plan.x; by = plan.y; facing = plan.facing;
+      this._drawRowboat(bx, by, facing, plan.rower, plan.rowing, plan.oarAng || 0, lantern);
+    } else {
+      bx = homeX + Math.sin(t * 0.45) * 0.8 * S;
+      by = homeY + Math.sin(t * 1.15 + 0.6) * 0.35 * S;
+      facing = 1;
+      this._drawRowboat(bx, by, facing, false, false, 0, 0);
+      const bxi = Math.round(bx), byi = Math.round(by);
+      const hwTop = Math.max(5, Math.round(5.6 * S));
+      const rope = lin2(pal.dock_dark, 0.75, pal.band, 0.25);
+      this._line(bxi + hwTop + 1, byi - 1, Math.round(this.tx(113)), HOR, rope);
+    }
+    if (activity === "boat") this._boatPose = { kind: "boat", x: bx, y: by, facing };
+    else if (plan && plan.mode === "return") this._boatPose = { kind: "return", x: bx, y: by, facing };
+    else if (plan) this._boatPose = { kind: "ambient", x: bx, y: by, facing };
+    else this._boatPose = { kind: "moored", x: bx, y: by, facing };
+
+    // Pomodoro boat trip fishing extras (rod, bobber, bites, anchoring ring).
+    if (plan && plan.mode === "pomodoro" && plan.stage === "fish") {
+      this._drawBoatFishing(plan, Math.round(bx), Math.round(by), facing, t, pal, S);
+    }
+    // Pier / shelter / rest actors (only when the boat is moored).
+    if (!plan) {
+      if (activity === "pier") this._drawDockActor(t, pomo, pal, lantern, true);
+      else if (activity === "shelter") this._drawShelterActor(t, pal);
+      else if (activity === "rest") this._drawDockActor(t, pomo, pal, lantern, false);
+    }
+  }
+
+  // Fisherman seated on the dock (pier work with rod, or resting on breaks).
+  _drawDockActor(t, pomo, pal, lantern, fishing) {
+    const S = this.S, HOR = this.HOR, W = this.W, T = this.terrain;
+    const X = (v) => Math.round(this.tx(v));
+    const completed = Math.max(0, Math.floor(Number(pomo.completedWork) || 0));
+    const pierClassic = fishing
+      ? [119, 124, 121, 126][Math.floor(completed / 2) % 4]
+      : [121, 124, 119, 126][completed % 4];
+    const cx = X(pierClassic);
+    const paused = !!(pomo && pomo.paused);
+    const col = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
+    const legCol = lin2(pal.band, 0.74, pal.tree_mid, 0.26);
+    // Seated on the dock plank (bottom row at HOR-1) with dangling feet.
+    this._drawPerson(cx, HOR, col, false);
+    const legLen = Math.max(2, Math.round(1.9 * S));
+    const hw = Math.max(0, Math.round(0.6 * S));
+    const lx0 = cx - Math.max(1, hw);
+    const lx1 = cx + Math.max(1, hw);
+    this._rect(lx0, HOR, lx0, HOR + legLen - 1, legCol);
+    this._rect(lx1, HOR, lx1, HOR + legLen - 1, legCol);
+    if (S >= 1.5 && !paused) {
+      const sway = Math.round(Math.sin(t * 1.7 + pierClassic) * 0.25 * S);
+      this._p(lx0 + sway, HOR + legLen, legCol);
+      this._p(lx1 + sway, HOR + legLen, legCol);
+    }
+    if (fishing) {
+      const ringHi = lin2(pal.water_light, 0.80, pal.ripple, 0.20);
+      const ringLo = pal.ripple;
+      const rodTipX = cx + Math.round(6.5 * S);
+      const rodTipY = HOR - Math.round(6 * S);
+      this._line(cx + Math.round(1.5 * S), HOR - Math.round(3 * S), rodTipX, rodTipY, pal.boat_dark);
+      const limit = T.waterLimitY[clamp(rodTipX, 0, W - 1)] - 3 * S;
+      const by = clamp(HOR + 9 * S, HOR + 4 * S, Math.max(HOR + 4 * S, limit));
+      const durSec = Math.max(10, Number(pomo.duration) || 1500);
+      const ft = clamp(Number(pomo.progress) || 0, 0, 1) * durSec;
+      const bp = (ft + 1.2) % 7.5;
+      const bite = paused ? 0 : (bp < 1.5 ? Math.sin((Math.PI * bp) / 1.5) : 0);
+      const bx = rodTipX + Math.round((paused ? 0 : Math.sin(t * 1.3 + 0.7)) * 0.55 * S);
+      const bobY = Math.round(by + bite * 1.2 * S);
+      const lineC = lin2(pal.house_trim, 0.55, pal.band, 0.45);
+      this._line(rodTipX, rodTipY, bx, bobY - 1, lineC);
+      this._p(bx, bobY, pal.house_window_lit);
+      this._p(bx, bobY + 1, [235, 96, 84]);
+      if (bite > 0.18) {
+        this._rippleRing(bx, bobY + 2, Math.min(0.9, bite * 0.9), ringHi, ringLo);
+        if (bite > 0.78) {
+          const fc = lin2(pal.cloud_top, 0.55, pal.boat_light, 0.45);
+          for (const [dx, dy] of [[-2, -2], [-1, -3], [0, -2]]) this._p(bx + dx, bobY + dy, fc);
+        }
+      }
+    } else {
+      // Resting on the dock: small bucket beside him.
+      const bxk = cx + Math.round(5 * S);
+      const bkCol = lin2(pal.boat_light, 0.70, pal.cloud_top, 0.30);
+      const bw = Math.max(1, Math.round(1.1 * S));
+      const bh = Math.max(2, Math.round(1.8 * S));
+      this._rect(bxk - bw, HOR - bh, bxk + bw, HOR - 2, bkCol);
+      this._rect(bxk - bw, HOR - 2, bxk + bw, HOR - 1, pal.boat_dark);
+    }
+    // Dock lantern post (night / dim weather).
+    if (lantern > 0.05) {
+      const lx = X(130);
+      const topY = HOR - Math.max(4, Math.round(4.6 * S));
+      this._line(lx, HOR - 1, lx, topY, pal.dock_dark);
+      this._drawLampGlow(lx + 1, topY, pal.house_window_lit);
+    }
+  }
+
+  // Bad weather during a work session: sheltered under the cabin eave with
+  // the nets hung on the wall and a warm lantern instead of going out on the lake.
+  _drawShelterActor(t, pal) {
+    const S = this.S, HOR = this.HOR;
+    const X = (v) => Math.round(this.tx(v));
+    const yb = HOR - 1;
+    const wallH = Math.max(6, Math.round(8 * S));
+    const wallTop = yb - wallH;
+    const col = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
+    const legCol = lin2(pal.band, 0.74, pal.tree_mid, 0.26);
+    const cx = X(133.7);
+    this._drawPerson(cx, HOR, col, false);
+    const legH = Math.max(1, Math.round(1.4 * S));
+    const hw = Math.max(0, Math.round(0.6 * S));
+    this._rect(cx - Math.max(1, hw), HOR, cx - Math.max(1, hw), HOR + legH, legCol);
+    this._rect(cx + Math.max(1, hw), HOR, cx + Math.max(1, hw), HOR + legH, legCol);
+    // Warm rim light from the lantern on the figure's left edge.
+    const rimC = lin2(pal.house_window_lit, 0.55, col, 0.45);
+    const rimX = cx - Math.max(1, hw) - 1;
+    const torsoH = Math.max(3, Math.round(4.0 * S));
+    const headH = Math.max(1, Math.round(1.6 * S));
+    for (let k = 0; k < 2; k++) {
+      this._p(rimX, HOR - 1 - torsoH + k, rimC);
+      this._p(rimX, HOR - 1 - torsoH - headH + k, rimC);
+    }
+    // Hanging fishing net on the wall right of the front window.
+    const netC = lin2(pal.house_trim, 0.66, pal.sky_low, 0.34);
+    const nx0 = X(140.0), nx1 = X(141.7);
+    const ny0 = wallTop + Math.max(1, Math.round(1.0 * S));
+    const ny1 = yb - Math.max(1, Math.round(1.4 * S));
+    for (let yy = ny0; yy <= ny1; yy++) {
+      for (let xx = nx0; xx <= nx1; xx++) {
+        if (xx < 0 || xx >= this.W || yy < 0 || yy >= this.H) continue;
+        const dx = xx - nx0, dy = yy - ny0;
+        if (dx === 0 || dx === nx1 - nx0 || ((dx + dy) % Math.max(2, Math.round(2.0 * S)) === 0)) {
+          this._p(xx, yy, netC);
+        }
+      }
+    }
+    // Lantern hanging from the eave next to the figure (warm glow).
+    const lx = X(132.8);
+    const ly = wallTop + Math.max(1, Math.round(1.5 * S));
+    this._line(lx, wallTop, lx, ly - 1, pal.house_trim);
+    this._drawLampGlow(lx, ly, pal.house_window_lit);
+  }
+
+  // Conuco plot next to the cabin: persistent growth stages tied to completed
+  // work sessions, harvested during the long break.
+  _drawGarden() {
+    const { pal, pomo, cond, t } = this.cur;
+    if (!pomo || !pomo.enabled) return;
+    const S = this.S, W = this.W, HOR = this.HOR;
+    const X = (v) => Math.round(this.tx(v));
+    const x0 = X(158.7), x1 = X(172.4);
+    if (x1 - x0 < 5) return;
+    const yb = HOR - 1;
+    const bedRows = Math.max(2, Math.round(1.8 * S));
+    const activity = pomodoroActivity(pomo, cond);
+    const harvesting = activity === "harvest";
+    const sessions = Math.max(0, Number(pomo.sessions) || 0);
+    const interval = Math.max(1, Number(pomo.longBreakInterval) || 4);
+    const stage = gardenStage(sessions, interval);
+    const hProg = harvesting ? clamp(Number(pomo.progress) || 0, 0, 1) : 0;
+
+    const soil = lin2(pal.house_trim, 0.55, pal.band, 0.45);
+    const soilDk = mul(soil, 0.70);
+    const soilHi = lin2(pal.house_trim, 0.74, pal.sky_hor, 0.26);
+    // Terrace bed sitting on the shoreline: 3 flat tones with furrow marks.
+    const furrow = Math.max(2, Math.round(2.0 * S));
+    for (let x = x0; x <= x1; x++) {
+      for (let r = 0; r < bedRows; r++) {
+        const yy = yb - r;
+        if (yy < 0 || yy >= HOR) continue;
+        let col;
+        if (r === bedRows - 1) col = soilHi;
+        else if (r === 0) col = soilDk;
+        else col = (x % furrow === 0) ? soilDk : soil;
+        this._p(x, yy, col);
+      }
+    }
+    // Small wooden stakes at both ends of the plot.
+    const stakeC = lin2(pal.house_trim, 0.80, pal.sky_hor, 0.20);
+    const stakeH = Math.max(2, Math.round(2.4 * S));
+    for (const sx of [x0, x1]) {
+      if (sx >= 0 && sx < W) this._rect(sx, yb - bedRows - stakeH + 2, sx, yb - 1, stakeC);
+    }
+
+    const topY = yb - bedRows + 1; // top soil row; plants grow above it
+    const greenDk = lin2(pal.tree_dark, 0.68, pal.tree_mid, 0.32);
+    const greenMid = pal.tree_mid;
+    const greenHi = lin2(pal.tree_light, 0.72, pal.sun_body, 0.28);
+    const gold = pal.sun_body, goldHi = pal.sun_core;
+    const plantClassic = [160.5, 163.7, 166.9, 170.1];
+    const nPlants = plantClassic.length;
+    const harvestAt = plantClassic.map((_, i) => 0.10 + i * 0.16);
+    let harvested = 0;
+    for (let i = 0; i < nPlants; i++) {
+      const px = X(plantClassic[i]);
+      if (px < 0 || px >= W) continue;
+      const gone = harvesting && hProg >= harvestAt[i];
+      if (gone) {
+        harvested++;
+        this._p(px, topY - 1, soilDk);
+        continue;
+      }
+      if (stage <= 0 && !harvesting) continue;
+      const st = harvesting ? 3 : stage;
+      const sway = Math.round(Math.sin(t * 1.15 + i * 1.3) * 0.25 * S);
+      const fx = px + sway;
+      if (st === 1) {
+        const h = Math.max(1, Math.round(1.4 * S));
+        for (let k = 0; k < h; k++) this._p(fx, topY - 1 - k, greenDk);
+        this._p(fx - 1, topY - h, greenHi);
+        this._p(fx + 1, topY - h - (S >= 1.6 ? 1 : 0), greenHi);
+        if (S >= 1.8) this._p(fx + 1, topY - h + 1, greenMid);
+      } else if (st === 2 || st === 3) {
+        const ripe = st === 3;
+        const h = Math.max(3, Math.round((ripe ? 4.8 : 3.7) * S));
+        const stalkTop = topY - h;
+        const goldFrom = ripe ? Math.round(h * 0.62) : h; // top turns golden when ripe
+        for (let k = 0; k < h; k++) {
+          const yy = topY - 1 - k;
+          this._p(fx, yy, k >= goldFrom ? (k === h - 1 ? goldHi : gold) : (k % 2 ? greenDk : greenMid));
+        }
+        // Leaves alternating sides along the lower/middle stalk.
+        const leafStep = Math.max(2, Math.round(1.3 * S));
+        let side = -1;
+        for (let k = 1; k < Math.min(h - 1, goldFrom); k += leafStep) {
+          const ly = topY - 1 - k;
+          this._p(fx + side, ly, side < 0 ? greenHi : greenMid);
+          if (S >= 1.6) this._p(fx + side * 2, ly - 1, side < 0 ? greenMid : greenHi);
+          side = -side;
+        }
+        if (ripe) {
+          this._p(fx, stalkTop, goldHi);
+          this._p(fx - 1, stalkTop + 1, gold);
+          this._p(fx + 1, stalkTop + 1, gold);
+          const cobY = topY - Math.round(h * 0.42);
+          this._p(fx + 1, cobY, goldHi);
+          if (S >= 1.8) this._p(fx + 1, cobY + 1, gold);
+        }
+      }
+    }
+
+    if (harvesting) {
+      // Farmer walks along the bed picking the ripe plants, then waits by the
+      // basket next to the plot.
+      const walk = clamp(hProg / 0.66, 0, 1);
+      const fx = X(159.2 + walk * 12.2);
+      const fCol = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
+      const hatCol = lin2(pal.sun_body, 0.78, pal.band, 0.22);
+      this._drawFarmerAt(fx, HOR, fCol, hatCol);
+      const bxk = X(174.2);
+      const bkCol = lin2(pal.house_trim, 0.72, pal.sun_body, 0.28);
+      const bkDk = lin2(pal.house_trim, 0.55, pal.band, 0.45);
+      const bw = Math.max(2, Math.round(1.5 * S));
+      const bh = Math.max(2, Math.round(1.6 * S));
+      const byk = HOR - 1;
+      this._rect(bxk - bw, byk - bh + 1, bxk + bw, byk, bkCol);
+      this._rect(bxk - bw, byk, bxk + bw, byk, bkDk);
+      for (let i = 0; i < harvested; i++) {
+        const cxp = bxk - bw + 1 + i * Math.max(1, Math.round((bw * 2 - 1) / Math.max(1, nPlants - 1)));
+        this._p(cxp, byk - bh, goldHi);
+      }
+    }
+  }
+
+  _drawFarmerAt(cx, baseY, col, hatCol) {
+    const S = this.S;
+    this._drawPerson(cx, baseY, col, true);
+    const legH = Math.max(2, Math.round(2.4 * S));
+    const torsoH = Math.max(3, Math.round(4.2 * S));
+    const headH = Math.max(1, Math.round(1.6 * S));
+    const hTop = baseY - legH - torsoH - headH;
+    this._p(cx - 1, hTop - 1, hatCol);
+    this._p(cx, hTop - 1, hatCol);
+    this._p(cx + 1, hTop - 1, hatCol);
+    this._p(cx, hTop - 2, hatCol);
   }
 
   // -------------------------------------------------------------- foreground
