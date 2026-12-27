@@ -24,7 +24,7 @@ const els = {
   onboarding: $("onboarding"),
   obUseGps: $("obUseGps"), obUseDefault: $("obUseDefault"), obSearch: $("obSearch"),
   obSearchBtn: $("obSearchBtn"), obResults: $("obResults"), obMsg: $("obMsg"),
-  timerLabel: $("timerLabel"), modeChip: $("modeChip"), activityChip: $("activityChip"),
+  timerLabel: $("timerLabel"), modeChip: $("modeChip"),
   btnPlay: $("btnPlay"), btnReset: $("btnReset"),
   iconPlay: $("iconPlay"), iconPause: $("iconPause"),
   timeline: $("timeline"), bars: $("bars"), toast: $("toast"),
@@ -993,35 +993,24 @@ function updateHUD(ctx, nowMs) {
     setText(els.temp, `${Math.round(ctx.temp)}°`);
   }
 
-  // Scene activity (fisherman / conuco) while the pomodoro is active
-  const activity = pomodoroActivity(ctx.pomo, ctx.cond);
-
   // Bottom label
   if (active) {
     const paused = timer.paused && !timer.running;
     els.timerLabel.classList.add("accent");
     setText(els.timerLabel, paused ? t("timer.paused") : t("mode." + timer.mode));
-    // On breaks the activity chip already describes the scene; avoid the
-    // redundant "Break · Break · Resting" stack while still using the chip.
-    const showModeChip = !paused && (!activity || timer.mode === "work");
+    // The work chip only adds the session count on work phases; on breaks
+    // the timer label already names the phase.
+    const showModeChip = !paused && timer.mode === "work";
     els.modeChip.hidden = !showModeChip;
     if (showModeChip) {
       const total = Math.max(1, timer.config.longBreakInterval || 4);
-      const done = timer.mode === "work" ? (timer.completedWork % total) + 1 : null;
-      setText(els.modeChip, done ? t("timer.workChip", { done, total }) : t("mode." + timer.mode));
+      const done = (timer.completedWork % total) + 1;
+      setText(els.modeChip, t("timer.workChip", { done, total }));
     }
   } else {
     els.timerLabel.classList.remove("accent");
     setText(els.timerLabel, formatCityTime(nowP, { hour12: config.display.hour12 }));
     els.modeChip.hidden = true;
-  }
-
-  if (activity) {
-    if (els.activityChip.hidden) els.activityChip.hidden = false;
-    els.activityChip.dataset.activity = activity;
-    setText(els.activityChip, t("activity." + activity));
-  } else if (!els.activityChip.hidden) {
-    els.activityChip.hidden = true;
   }
 
   // Buttons
