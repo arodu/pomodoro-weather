@@ -39,7 +39,7 @@ const els = {
   colorIdle: $("colorIdle"), colorWork: $("colorWork"), colorBreak: $("colorBreak"),
   colorLongBreak: $("colorLongBreak"), colorPaused: $("colorPaused"),
   refreshMin: $("refreshMin"), clearWeatherBtn: $("clearWeatherBtn"), resetConfigBtn: $("resetConfigBtn"),
-  language: $("language"),
+  language: $("language"), hour12: $("hour12"),
 };
 
 let config = loadConfig();
@@ -53,6 +53,8 @@ let fetchInFlight = null;
 let fetchInFlightKey = "";
 let fetchSeq = 0;
 let lastFetchAt = 0;
+let weatherLoading = false; // true while the first weather for the current location is loading
+let offlineState = null;    // null = online/ok | "cached" | "offline"
 let lastTravelCheck = 0;
 let toastTimer = null;
 let audioCtx = null;
@@ -518,26 +520,37 @@ async function refreshWeather(force = false) {
   const seq = ++fetchSeq;
   fetchInFlightKey = key;
   const run = (async () => {
+    // No real data yet for this location: show an honest loading HUD (not the
+    // fallback weather) until the request succeeds or fails.
+    if (!(weatherState && weatherState.fetchedOk) && !weatherLoading) {
+      weatherLoading = true;
+      updateLabelsNow();
+    }
     try {
       const st = await fetchForecast(loc);
       if (seq !== fetchSeq) return; // stale response: location changed or a newer request exists
+      weatherLoading = false;
+      offlineState = null;
       weatherState = st;
       saveWeatherCache(st, loc);
       lastFetchAt = Date.now();
-      els.offlineBadge.hidden = true;
       updateLabelsNow();
     } catch {
       if (seq !== fetchSeq) return;
+      weatherLoading = false;
       lastFetchAt = Date.now();
       const cached = loadWeatherCache(loc);
       if (cached) {
         weatherState = cached;
-        els.offlineBadge.textContent = t("offline.badge");
+        offlineState = "cached";
       } else {
-        if (!weatherState || !weatherState.fetchedOk) weatherState = fallbackState(loc);
-        els.offlineBadge.textContent = t("offline.short");
+        if (!weatherState || !weatherState.fetchedOk) {
+          weatherState = fallbackState(loc);
+          previewPseudo = null;
+          scrubbing = false;
+        }
+        offlineState = "offline";
       }
-      els.offlineBadge.hidden = false;
       updateLabelsNow();
     } finally {
       if (fetchInFlight === run) {
@@ -581,7 +594,7 @@ function getGpsPosition({ timeout = 10000, maximumAge = 300000 } = {}) {
 
 async function getGpsLocation() {
   const coords = await getGpsPosition();
-  return reverseGeocode(coords.latitude, coords.longitude);
+  return reverseGeocode(coords.latitude, coords.longitude, { lang });
 }
 
 async function geolocationPermission() {
@@ -606,22 +619,33 @@ async function maybeTravelCheck(force = false) {
   try {
     const coords = await getGpsPosition({ timeout: 7000, maximumAge: 600000 });
     if (!shouldRelocate(config.location, coords, config.travelThresholdKm)) return;
-    const loc = await reverseGeocode(coords.latitude, coords.longitude);
+    const loc = await reverseGeocode(coords.latitude, coords.longitude, { lang });
     if (locCoordsKey(loc) === locCoordsKey(config.location)) return;
     config = saveConfig({ ...config, location: loc });
     toast(t("location.updated", { name: loc.name }), 3200);
-    weatherState = loadWeatherCache(loc) || fallbackState(loc);
-    updateLabelsNow();
+    setWeatherForLocation(loc);
     refreshWeather(true);
   } catch { /* silent: do not bother if GPS/permission is unavailable */ }
+}
+
+// Shows cached data for a location when available, otherwise the fallback
+// scene flagged as loading until refreshWeather() resolves.
+function setWeatherForLocation(loc) {
+  const target = loc || DEFAULT_LOCATION;
+  const cached = loadWeatherCache(target);
+  weatherState = cached || fallbackState(target);
+  offlineState = null;
+  weatherLoading = !cached;
+  barSignature = "";
+  previewPseudo = null;
+  scrubbing = false;
+  updateLabelsNow();
 }
 
 async function applyLocationChoice(loc, { showToast = true } = {}) {
   config = saveConfig({ ...config, location: loc });
   setOnboardingVisible(false);
-  weatherState = loadWeatherCache(loc) || fallbackState(loc);
-  barSignature = "";
-  updateLabelsNow();
+  setWeatherForLocation(loc);
   if (showToast) toast(t("location.set", { name: loc.name }));
   await refreshWeather(true);
 }
@@ -635,7 +659,7 @@ function bindSearch(input, btn, results, onPick) {
     const my = ++seq;
     results.innerHTML = `<p class="msg">${t("search.searching")}</p>`;
     try {
-      const list = await geocodeCity(q);
+      const list = await geocodeCity(q, { lang });
       if (my !== seq) return;
       results.innerHTML = "";
       if (!list.length) {
@@ -705,6 +729,7 @@ function fillSettingsForm() {
   els.locSearch.value = "";
   els.locResults.innerHTML = "";
   els.language.value = config.language;
+  els.hour12.checked = !!config.display.hour12;
   els.followLocation.checked = !!config.followLocation;
   els.travelKm.value = config.travelThresholdKm;
   els.workMin.value = config.times.work;
@@ -805,13 +830,10 @@ function bindSettings() {
     config = defaultConfig();
     timer.setConfig(config);
     timer.reset();
-    previewPseudo = null;
-    scrubbing = false;
-    weatherState = fallbackState(DEFAULT_LOCATION);
-    barSignature = "";
     closeSettings();
     setOnboardingVisible(true);
     applyLanguage();
+    setWeatherForLocation(null);
     refreshWeather(true);
     toast(t("settings.resetDone"));
   });
@@ -841,6 +863,7 @@ function bindSettings() {
         Paused: els.colorPaused.value,
       },
       weather: { refreshMinutes: Number(els.refreshMin.value) },
+      display: { hour12: els.hour12.checked },
       language: els.language.value,
     });
     const locChanged = locCoordsKey(next.location) !== locCoordsKey(config.location);
@@ -850,17 +873,9 @@ function bindSettings() {
     applyTheme();
     closeSettings();
     if (locChanged) {
-      previewPseudo = null;
-      scrubbing = false;
-      weatherState = config.location ? (loadWeatherCache(config.location) || fallbackState(config.location)) : fallbackState(DEFAULT_LOCATION);
-      barSignature = "";
-      updateLabelsNow();
-      if (config.location) {
-        setOnboardingVisible(false);
-        refreshWeather(true);
-      } else {
-        setOnboardingVisible(true);
-      }
+      setOnboardingVisible(!!config.location ? false : true);
+      setWeatherForLocation(config.location);
+      refreshWeather(true);
     }
     toast(t("settings.saved"));
   });
@@ -881,9 +896,11 @@ function buildBars() {
 function updateBars(ctx, refHour) {
   if (!weatherState) return;
   const temps = weatherState.hourlyTemps?.length === 24 ? weatherState.hourlyTemps : new Array(24).fill(22);
-  const srP = weatherState.sunrise != null ? pseudoParts(weatherState.sunrise).hour : 6;
-  const ssP = weatherState.sunset != null ? pseudoParts(weatherState.sunset).hour : 18;
-  const sig = `${temps.join(",")}|${srP}|${ssP}|${refHour}|${timer.active ? 1 : 0}`;
+  const srP = weatherState.sunrise != null ? pseudoParts(weatherState.sunrise) : { hour: 6, minute: 0 };
+  const ssP = weatherState.sunset != null ? pseudoParts(weatherState.sunset) : { hour: 18, minute: 0 };
+  const srMin = srP.hour * 60 + srP.minute;
+  const ssMin = ssP.hour * 60 + ssP.minute;
+  const sig = `${temps.join(",")}|${srMin}|${ssMin}|${refHour}|${timer.active ? 1 : 0}`;
   if (sig === barSignature) return;
   barSignature = sig;
   let tmin = Math.min(...temps), tmax = Math.max(...temps);
@@ -893,7 +910,10 @@ function updateBars(ctx, refHour) {
     const bh = span < 0.8 ? 0.5 : (temps[i] - tmin) / span;
     b.style.height = `${Math.round(14 + 86 * bh)}%`;
     let cls = "bar";
-    if (i < srP || i > ssP) cls += " night";
+    // A bar covers hour i (i:00–i:59); classify it by its midpoint so sunrise /
+    // sunset minutes are respected (e.g. sunrise 06:43 -> bar 6 is night).
+    const mid = i * 60 + 30;
+    if (mid < srMin || mid > ssMin) cls += " night";
     if (!timer.active && i > refHour) cls += " future";
     if (timer.active) cls += " pomo";
     b.className = cls;
@@ -908,25 +928,44 @@ function updateLabelsNow() {
   updateHUD(ctx, Date.now());
 }
 
+// Offline badge has a single source of truth (offlineState) so changing the
+// language never turns "Offline" into "Offline · cached data" when there is no
+// cached data.
+function updateOfflineBadge() {
+  if (!els.offlineBadge) return;
+  if (!offlineState) {
+    if (!els.offlineBadge.hidden) els.offlineBadge.hidden = true;
+    return;
+  }
+  setText(els.offlineBadge, t(offlineState === "cached" ? "offline.badge" : "offline.short"));
+  if (els.offlineBadge.hidden) els.offlineBadge.hidden = false;
+}
+
 function updateHUD(ctx, nowMs) {
   const nowP = ctx.nowPseudo;
   const active = timer.active;
+  const noData = !(weatherState && weatherState.fetchedOk);
+  const loading = weatherLoading && noData;
   applyTheme();
 
   if (lastLabels.city !== weatherState.city) {
     lastLabels.city = weatherState.city;
     setText(els.city, weatherState.city || "—");
   }
-  setText(els.condition, ctx.text);
+  setText(els.condition, loading ? t("condition.loading") : ctx.text);
   const dateText = formatCityDate(nowP, lang);
   const cloudPct = Number(ctx.cloudPct);
-  const showCloud = !!(weatherState && weatherState.fetchedOk) && Number.isFinite(cloudPct) && ctx.cloudPct !== null && ctx.cloudPct !== undefined;
+  const showCloud = !noData && Number.isFinite(cloudPct) && ctx.cloudPct !== null && ctx.cloudPct !== undefined;
   setText(els.date, showCloud ? `${dateText} · ${t("weather.cloudPct", { pct: Math.round(cloudPct) })}` : dateText);
+  updateOfflineBadge();
 
   // Large temperature or countdown timer
   if (active) {
     els.tempWrap.classList.add("timer-active");
     setText(els.temp, timer.timeTextAt(nowMs));
+  } else if (loading || noData) {
+    els.tempWrap.classList.remove("timer-active");
+    setText(els.temp, "--°");
   } else {
     els.tempWrap.classList.remove("timer-active");
     setText(els.temp, `${Math.round(ctx.temp)}°`);
@@ -956,8 +995,9 @@ function updateHUD(ctx, nowMs) {
   els.btnPlay.classList.toggle("running", running);
   els.btnReset.disabled = !active;
 
-  // Slider
-  els.timeline.disabled = active;
+  // Slider (no forecast to preview while loading or offline without cache)
+  els.timeline.disabled = active || noData;
+  if (els.bars) els.bars.style.visibility = noData ? "hidden" : "";
   if (active) {
     const pct = Math.round(timer.progressAt(nowMs) * 100);
     if (!scrubbing) els.timeline.value = String(Math.round((pct / 100) * 1439));
@@ -1011,7 +1051,7 @@ function bindHUD() {
     scrubbing = true;
   };
   const updatePreview = () => {
-    if (timer.active || !weatherState) return;
+    if (timer.active || !weatherState || !weatherState.fetchedOk) return;
     scrubbing = true;
     const nowP = cityNowPseudo(weatherState, Date.now());
     const p = pseudoParts(nowP);
@@ -1062,7 +1102,10 @@ function onVisibility() {
 function bindGlobal() {
   document.addEventListener("visibilitychange", onVisibility);
   window.addEventListener("online", () => { refreshWeather(); });
-  window.addEventListener("offline", () => { els.offlineBadge.textContent = t("offline.short"); els.offlineBadge.hidden = false; });
+  window.addEventListener("offline", () => {
+    offlineState = weatherState && weatherState.fetchedOk ? "cached" : "offline";
+    updateOfflineBadge();
+  });
   els.dialog.addEventListener("click", (e) => { if (e.target === els.dialog) closeSettings(); });
   els.dialog.addEventListener("close", () => { updateDesktopExpand(); });
   const app = document.getElementById("app");
@@ -1187,7 +1230,10 @@ function init() {
   if (window.pywebview && window.pywebview.api) initDesktopBridge();
 
   const loc = effectiveLocation();
-  weatherState = config.location ? (loadWeatherCache(loc) || fallbackState(loc)) : fallbackState(loc);
+  const cached = config.location ? loadWeatherCache(loc) : null;
+  weatherState = cached || fallbackState(loc);
+  weatherLoading = !cached;
+  offlineState = null;
   if (!config.location) setOnboardingVisible(true);
   applyLanguage();
   refreshWeather(true);
