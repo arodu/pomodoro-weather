@@ -9,7 +9,7 @@
 //  - foreground: promontory, dark bank, silhouette palms, reeds, cattails, birds
 //  - rain/snow/fog/lightning/hail, rainbow, fireworks
 //  - ambient events (port of ambient.py): meteor showers, ISS, airplane, Venus,
-//    lunar halo/veil/eclipse
+//    lunar halo/veil/eclipse, crepuscular rays, heat lightning, sun shower, bats
 //  - smooth weather and time transitions (never jumps; clouds enter from the edge)
 // Rule: NEVER mutate the base palettes.
 
@@ -1182,7 +1182,7 @@ export class SceneRenderer {
     if (this.cur.sun) this._drawSun();
     if (this.cur.moon) this._drawMoon();
     this._drawClouds();
-    this._drawAmbient();            // rainbow, fireworks (over clouds, behind mountains)
+    this._drawAmbient();            // god rays, rainbow, fireworks, bats (over clouds, behind mountains)
     this._drawMountains();
     this._drawShoreCabinTrees();
     this._drawWater();
@@ -2486,6 +2486,19 @@ export class SceneRenderer {
         if (prog < 0.16) this._p(sp.x, sp.y - 1, ringHi);
       }
     }
+    // 3. Clean ripple rings for the passing sun shower
+    const amb = this.cur.amb;
+    if (amb && amb.sunShower > 0.06) {
+      const hi = lin2(pal.water_light, 0.80, pal.sun_body, 0.20);
+      const lo = pal.ripple;
+      const n = Math.min(12, this.splashes.length);
+      for (let i = 0; i < n; i++) {
+        const sp = this.splashes[i];
+        if (sp.y >= T.fgTop[sp.x] - 2) continue;
+        const prog = ((t * 1.3 + sp.phase) % 0.6) / 0.6;
+        if (prog <= 0.85) this._rippleRing(sp.x, sp.y, prog, hi, lo);
+      }
+    }
   }
 
   _drawWeatherParticles() {
@@ -2510,6 +2523,29 @@ export class SceneRenderer {
           const px = Math.round(xHead + st * slantI);
           const py = Math.round(yHead - st);
           if (px >= 0 && px < W && py >= 0 && py < WB) this._p(px, py, st < half ? colHead : rLo);
+        }
+      }
+    }
+
+    // 1b. Passing sun shower during the rainbow window
+    const amb = this.cur.amb;
+    if (amb && amb.sunShower > 0.04) {
+      const shower = amb.sunShower;
+      const count = Math.floor(56 * S * shower);
+      const hi = lin2(pal.sun_body, 0.55, pal.cloud_top, 0.45);
+      const lo = lin2(pal.sky_low, 0.50, pal.cloud_top, 0.50);
+      const slant = 0.32;
+      const nLen = Math.max(3, Math.round(3 * S));
+      const wrapW = W + 30, wrapH = WB + 20;
+      for (let i = 0; i < count; i++) {
+        const sp = (115 + (i * 37) % 55) * S;
+        const xh = ((((i * 73.1 * S) % wrapW) - t * sp * slant) % wrapW + wrapW) % wrapW - 15;
+        const yh = (((i * 41.7 * S) % wrapH + t * sp) % wrapH + wrapH) % wrapH - 10;
+        const col = i % 3 ? hi : lo;
+        for (let st = 0; st < nLen; st++) {
+          const px = Math.round(xh + st * slant);
+          const py = Math.round(yh - st);
+          if (px >= 0 && px < W && py >= 0 && py < WB) this._p(px, py, col);
         }
       }
     }
@@ -2560,6 +2596,20 @@ export class SceneRenderer {
       }
     }
 
+    // 2c. Heat lightning far away (clear night, no storm): flat glow near the horizon
+    const heat = this.cur.amb ? this.cur.amb.heatFlash : 0;
+    if (heat > 0.02) {
+      const flashC = lin2(pal.cloud_top, 0.55, pal.sky_hor, 0.45);
+      const yc = HOR * 0.78, sig = HOR * 0.40;
+      for (let y = 0; y < HOR; y++) {
+        const band = Math.exp(-(((y - yc) / sig) ** 2));
+        const q = Math.floor(Math.min(1, band * heat * 0.55) * 5 + 0.5) / 5;
+        const a = q * 0.35;
+        if (a <= 0) continue;
+        for (let x = 0; x < W; x++) this._blendPx(x, y, flashC, a);
+      }
+    }
+
     // 3. Lightning (storm): deterministic flash + bolt
     if (cond.thunder) {
       const slot = Math.floor(t / 1.35);
@@ -2596,7 +2646,8 @@ export class SceneRenderer {
   // ------------------------------------------------------- ambient events
   // ============================================================ AMBIENT EVENTS
   // Deterministic occasional sky details (port of ambient.py): meteor
-  // showers, ISS, distant airplane, Venus and lunar halo/veil/eclipse.
+  // showers, ISS, distant airplane, Venus, lunar halo/veil/eclipse,
+  // crepuscular rays, heat lightning, rainbow + sun shower and dusk bats.
   _updateAmbient(env, cond, sun, moon, nightW, t) {
     const S = this.S, W = this.W, HOR = this.HOR;
     const now = this.smoothNow ?? env.nowPseudo;
@@ -2695,6 +2746,65 @@ export class SceneRenderer {
       const wv = cycleWindow("moon_veil", t, 105.0, 24.0, 0.45, dkey);
       amb.moonVeil = envSin(wv.p, 0.8);
       amb.lunarEclipse = LUNAR_ECLIPSES[dkey] || 0;
+    }
+
+    // --- Passing sun shower with rainbow
+    if (sun && cond.precipProb >= 0.60 && sun.elev >= 0.10 && sun.elev <= 0.72
+        && cond.cloud >= 0.18 && cond.cloud <= 0.82 && cond.rain < 0.05 && cond.snow < 0.02
+        && cond.fog < 0.28) {
+      const w = cycleWindow("rainbow", t, 140.0, 48.0, 0.82, dkey);
+      if (w.p !== null) {
+        const p = w.p;
+        amb.rainbow = Math.max(0, Math.min(Math.min(1, p / 0.16), Math.min(1, (1 - p) / 0.16)));
+        if (p < 0.38) {
+          const sp = Math.min(1, p / 0.08) * Math.min(1, (0.38 - p) / 0.14);
+          amb.sunShower = Math.max(0, sp) * 0.85;
+        }
+      }
+    }
+
+    // --- Crepuscular rays (low sun + some clouds)
+    if (sun && sun.elev >= 0.05 && sun.elev <= 0.42 && cond.cloud >= 0.12 && cond.cloud <= 0.80
+        && cond.rain < 0.05 && cond.snow < 0.05 && cond.fog < 0.25) {
+      const w = cycleWindow("god_rays", t, 130.0, 32.0, 0.68, dkey);
+      amb.godRays = envSin(w.p, 0.7) * (0.65 + 0.35 * cond.cloud);
+    }
+
+    // --- Heat lightning far away (clear night, no storm)
+    if (nightW > 0.50 && cond.cloud < 0.55 && cond.rain < 0.04 && cond.snow < 0.04
+        && cond.fog < 0.35 && !cond.thunder) {
+      const w = cycleWindow("heat_lightning", t, 70.0, 0.55, 0.50, dkey);
+      if (w.p !== null) {
+        if (w.p < 0.36) amb.heatFlash = 1 - w.p / 0.36;
+        else if (w.p >= 0.52 && w.p < 0.78) amb.heatFlash = 0.55 * (1 - (w.p - 0.52) / 0.26);
+      }
+    }
+
+    // --- Bats leaving the grove at dusk / night
+    if (nightW > 0.35 && cond.cloud < 0.72 && cond.rain < 0.10 && cond.snow < 0.10
+        && cond.fog < 0.50 && !cond.thunder) {
+      const w = cycleWindow("bats", t, 46.0, 12.0, 0.55, dkey);
+      if (w.p !== null) {
+        const r = w.rng;
+        const dir = r() < 0.5 ? 1 : -1;
+        const list = [];
+        for (let i = 0; i < 3; i++) {
+          list.push({
+            dx: i * (3.2 + r() * 2.2) * S * (i % 2 ? 1 : -1) * dir,
+            dy: (-i * 2.4 + r() * 2.4) * S,
+            amp: (4 + r() * 5) * S,
+            phase: r() * Math.PI * 2,
+            freq: 14 + r() * 5,
+            wobble: r() * Math.PI * 2,
+          });
+        }
+        amb.bats = {
+          p: w.p, dir, list,
+          xStart: dir > 0 ? this.tx(40) : this.tx(170),
+          yStart: HOR * (0.26 + r() * 0.14),
+          span: (0.30 + r() * 0.25) * W,
+        };
+      }
     }
 
     this.amb = amb;
@@ -2815,39 +2925,63 @@ export class SceneRenderer {
   // Front ambient layer (after clouds, before mountains): crepuscular rays,
   // rainbow, fireworks and bats.
   _drawAmbient() {
-    const { pal, cond, sun, nightW, t, now } = this.cur;
+    const { pal, cond, sun, t, now, amb } = this.cur;
     const W = this.W, HOR = this.HOR, S = this.S;
 
-    // Rainbow with a passing shower (only if rain is likely)
-    if (sun && cond.precipProb >= 0.6 && sun.elev >= 0.1 && sun.elev <= 0.72 &&
-        cond.cloud >= 0.18 && cond.cloud <= 0.82 && cond.rain < 0.05 && cond.fog < 0.28) {
-      const rb = Math.max(0, Math.sin(t * 0.045 + 1.2)); // slow 0..1
-      if (rb > 0.15) {
-        const cx = W * 0.5, cy = HOR + 26 * S, rOut = 80 * S, bw = Math.max(1.5, 1.85 * S);
-        const colors = [[255, 102, 92], [255, 166, 88], [255, 226, 118], [126, 214, 138], [98, 202, 236], [104, 148, 242], [168, 118, 224]];
-        // Flat translucent arcs: uniform alpha per frame, no dithering.
-        const alpha = clamp(rb * 0.62, 0, 0.62);
-        const inv = 1 - alpha;
-        for (let y = Math.max(0, Math.floor(cy - rOut - 4)); y < HOR - 2; y++) {
-          for (let x = 0; x < W; x++) {
-            const dist = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
-            const band = Math.floor((rOut - dist) / bw);
-            if (band < 0 || band >= 7) continue;
-            const c = colors[band];
-            const o = (y * W + x) * 3;
-            this.buf[o] = this.buf[o] * inv + c[0] * alpha;
-            this.buf[o + 1] = this.buf[o + 1] * inv + c[1] * alpha;
-            this.buf[o + 2] = this.buf[o + 2] * inv + c[2] * alpha;
-          }
+    // --- Crepuscular rays: flat quantized beams from the low sun
+    if (amb && amb.godRays > 0.04 && sun) {
+      const sx = sun.x, sy = sun.y;
+      const beamCol = lin2(pal.sun_body, 0.45, pal.sky_hor, 0.55);
+      const nearR = 8 * S, rampR = 18 * S, farR = W * 0.72;
+      const x0 = Math.max(0, Math.floor(sx - farR)), x1 = Math.min(W, Math.ceil(sx + farR));
+      for (let y = 0; y < HOR - 1; y++) {
+        const dy = y + 0.5 - sy;
+        for (let x = x0; x < x1; x++) {
+          const dx = x + 0.5 - sx;
+          const dist = Math.hypot(dx, dy);
+          if (dist < nearR || dist > farR) continue;
+          const ang = Math.atan2(dy, dx);
+          const pattern = 0.5 + 0.5 * Math.sin(ang * 13.0 + 0.7 * Math.sin(ang * 3.0) + t * 0.15);
+          const beams = clamp01((pattern - 0.56) / 0.44);
+          if (beams <= 0) continue;
+          const near = clamp01((dist - nearR) / rampR);
+          const far = clamp01(1 - dist / farR);
+          const m = beams * near * far * amb.godRays * 0.55;
+          const q = Math.floor(m * 5 + 0.5) / 5;
+          if (q > 0) this._blendPx(x, y, beamCol, q * 0.5);
         }
       }
     }
 
-    // Fireworks (24/25/31 Dec, 1 Jan; night)
+    // --- Rainbow with a passing shower
+    if (amb && amb.rainbow > 0.04) {
+      const rb = amb.rainbow;
+      const cx = W * 0.5, cy = HOR + 26 * S, rOut = 80 * S, bw = Math.max(1.5, 1.85 * S);
+      const colors = [[255, 102, 92], [255, 166, 88], [255, 226, 118], [126, 214, 138], [98, 202, 236], [104, 148, 242], [168, 118, 224]];
+      // Flat translucent arcs: uniform alpha per frame, no dithering.
+      const alpha = clamp(rb * 0.62, 0, 0.62);
+      const inv = 1 - alpha;
+      for (let y = Math.max(0, Math.floor(cy - rOut - 4)); y < HOR - 2; y++) {
+        for (let x = 0; x < W; x++) {
+          const dist = Math.hypot(x + 0.5 - cx, y + 0.5 - cy);
+          const band = Math.floor((rOut - dist) / bw);
+          if (band < 0 || band >= 7) continue;
+          const c = colors[band];
+          const o = (y * W + x) * 3;
+          this.buf[o] = this.buf[o] * inv + c[0] * alpha;
+          this.buf[o + 1] = this.buf[o + 1] * inv + c[1] * alpha;
+          this.buf[o + 2] = this.buf[o + 2] * inv + c[2] * alpha;
+        }
+      }
+    }
+
+    // --- Fireworks (24/25/31 Dec, 1 Jan; night)
     const pp = pseudoParts(now);
-    const isFireworkDate = (pp.month === 12 && (pp.day === 24 || pp.day === 25 || pp.day === 31)) || (pp.month === 1 && pp.day === 1);
+    const isFireworkDate = (pp.month === 12 && (pp.day === 24 || pp.day === 25 || pp.day === 31))
+      || (pp.month === 1 && pp.day === 1);
     const mod = pp.hour * 60 + pp.minute;
-    if (isFireworkDate && nightW > 0.45 && cond.rain < 0.45 && cond.cloud < 0.92 && (mod >= 19 * 60 || mod <= 60)) {
+    if (isFireworkDate && this.cur.nightW > 0.45 && cond.rain < 0.45 && cond.cloud < 0.92
+        && (mod >= 19 * 60 || mod <= 60)) {
       const FW_COLORS = [[255, 214, 120], [255, 120, 108], [124, 224, 208], [255, 150, 198], [180, 160, 255]];
       for (let s = 0; s < 3; s++) {
         const period = 4.8 + s * 2.3;
@@ -2873,6 +3007,24 @@ export class SceneRenderer {
           const tx = Math.round(cx + (px - cx) * 0.45), ty = Math.round(cy + (py - cy) * 0.45);
           if (fade > 0.35) this._p(tx, ty, mix(col, pal.sky_mid, 0.4));
         }
+      }
+    }
+
+    // --- Bats leaving the grove (dusk / night)
+    if (amb && amb.bats) {
+      const b = amb.bats;
+      const col = lin2(pal.tree_dark, 0.72, pal.band, 0.28);
+      for (const bat of b.list) {
+        const x = b.xStart + b.dir * b.span * b.p + bat.dx + Math.sin(b.p * 14 + bat.wobble) * 2.5 * S;
+        const y = b.yStart + bat.dy - Math.sin(Math.PI * b.p) * bat.amp + Math.sin(b.p * 24 + bat.wobble) * 1.5 * S;
+        const xi = Math.round(x), yi = Math.round(y);
+        if (yi < 2 || yi >= HOR - 2) continue;
+        const flap = Math.sin(t * bat.freq + bat.phase);
+        this._p(xi, yi, col);
+        this._p(xi - 1, yi, col);
+        this._p(xi + 1, yi, col);
+        if (flap > 0.1) { this._p(xi - 2, yi - 1, col); this._p(xi + 2, yi - 1, col); }
+        else if (flap < -0.1) { this._p(xi - 2, yi + 1, col); this._p(xi + 2, yi + 1, col); }
       }
     }
   }
