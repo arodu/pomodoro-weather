@@ -165,6 +165,17 @@ body {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   white-space: nowrap;
 }
+.activity-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: var(--cream);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.07);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .controls { display: flex; gap: 8px; }
 .ctrl-btn {
   width: 44px; height: 44px;
@@ -470,6 +481,7 @@ input[type="color"] {
 .layout-widget .hud-row { min-height: 34px; gap: 8px; }
 .layout-widget .timer-label { font-size: 13px; }
 .layout-widget .mode-chip { font-size: 10px; padding: 1px 6px; }
+.layout-widget .activity-chip { font-size: 10px; padding: 1px 6px; }
 .layout-widget .controls { gap: 6px; }
 .layout-widget .ctrl-btn { width: 34px; height: 34px; }
 .layout-widget .ctrl-btn svg { width: 15px; height: 15px; }
@@ -497,7 +509,7 @@ input[type="color"] {
 .layout-mini .hud-bottom { padding: clamp(2px, 3vmin, 4px) clamp(4px, 5vmin, 6px) calc(env(safe-area-inset-bottom, 0px) + clamp(2px, 3vmin, 4px)); }
 .layout-mini .hud-row { min-height: clamp(18px, 20vmin, 22px); gap: 3px; }
 .layout-mini .timer-label { font-size: clamp(9px, 9.5vmin, 11px); }
-.layout-mini .mode-chip { display: none; }
+.layout-mini .mode-chip, .layout-mini .activity-chip { display: none; }
 .layout-mini .controls { gap: 3px; }
 .layout-mini .ctrl-btn { width: clamp(18px, 20vmin, 24px); height: clamp(18px, 20vmin, 24px); }
 .layout-mini .ctrl-btn svg { width: clamp(9px, 10vmin, 12px); height: clamp(9px, 10vmin, 12px); }

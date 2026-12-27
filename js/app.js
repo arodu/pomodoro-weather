@@ -2,7 +2,7 @@
 
 import {
   loadConfig, saveConfig, sanitizeConfig, clearStoredConfig, defaultConfig,
-  DEFAULT_LOCATION, WEATHER_CACHE_KEY,
+  DEFAULT_LOCATION, WEATHER_CACHE_KEY, loadGarden, saveGarden,
 } from "./config.js";
 import {
   fetchForecast, geocodeCity, reverseGeocode, loadWeatherCache, saveWeatherCache,
@@ -10,7 +10,7 @@ import {
   formatCityDate, shouldRelocate,
 } from "./weather.js";
 import { PomodoroTimer } from "./pomodoro.js";
-import { SceneRenderer, sceneCanvasSize, layoutModeFor } from "./scene.js";
+import { SceneRenderer, sceneCanvasSize, layoutModeFor, pomodoroActivity } from "./scene.js";
 import { makeTranslator, resolveLanguage } from "./i18n.js";
 
 const $ = (id) => document.getElementById(id);
@@ -23,7 +23,7 @@ const els = {
   onboarding: $("onboarding"),
   obUseGps: $("obUseGps"), obUseDefault: $("obUseDefault"), obSearch: $("obSearch"),
   obSearchBtn: $("obSearchBtn"), obResults: $("obResults"), obMsg: $("obMsg"),
-  timerLabel: $("timerLabel"), modeChip: $("modeChip"),
+  timerLabel: $("timerLabel"), modeChip: $("modeChip"), activityChip: $("activityChip"),
   btnPlay: $("btnPlay"), btnReset: $("btnReset"),
   iconPlay: $("iconPlay"), iconPause: $("iconPause"),
   timeline: $("timeline"), bars: $("bars"), toast: $("toast"),
@@ -34,6 +34,7 @@ const els = {
   followLocation: $("followLocation"), travelKm: $("travelKm"),
   workMin: $("workMin"), breakMin: $("breakMin"), longBreakMin: $("longBreakMin"),
   interval: $("interval"), autoStartBreak: $("autoStartBreak"), autoStartWork: $("autoStartWork"),
+  sceneActivities: $("sceneActivities"),
   soundsEnabled: $("soundsEnabled"), soundVolume: $("soundVolume"), testSoundBtn: $("testSoundBtn"),
   notificationsEnabled: $("notificationsEnabled"), notifPermBtn: $("notifPermBtn"), notifMsg: $("notifMsg"),
   colorIdle: $("colorIdle"), colorWork: $("colorWork"), colorBreak: $("colorBreak"),
@@ -46,6 +47,7 @@ let config = loadConfig();
 let weatherState = null;
 let renderer = null;
 let timer = null;
+let garden = loadGarden(); // persistent conuco: work sessions since last harvest
 let previewPseudo = null;
 let scrubbing = false;
 let pendingLocation; // undefined = no change; object = chosen in the dialog
@@ -350,10 +352,7 @@ function initContextMenu() {
       timer.toggle(Date.now());
       updateLabelsNow();
     } else if (action === "reset") {
-      if (timer.active) timer.reset();
-      previewPseudo = null;
-      scrubbing = false;
-      updateLabelsNow();
+      resetPomodoro();
     } else if (action === "refresh") {
       refreshWeather(true);
     } else if (action === "size") {
@@ -738,6 +737,7 @@ function fillSettingsForm() {
   els.interval.value = config.longBreakInterval;
   els.autoStartBreak.checked = !!config.autoStartBreak;
   els.autoStartWork.checked = !!config.autoStartWork;
+  els.sceneActivities.checked = config.sceneActivities !== false;
   els.soundsEnabled.checked = !!config.sounds.enabled;
   els.soundVolume.value = config.sounds.volume;
   els.notificationsEnabled.checked = !!config.notifications.enabled;
@@ -830,6 +830,7 @@ function bindSettings() {
     config = defaultConfig();
     timer.setConfig(config);
     timer.reset();
+    garden = saveGarden({ sessions: 0 });
     closeSettings();
     setOnboardingVisible(true);
     applyLanguage();
@@ -853,6 +854,7 @@ function bindSettings() {
       longBreakInterval: Number(els.interval.value),
       autoStartBreak: els.autoStartBreak.checked,
       autoStartWork: els.autoStartWork.checked,
+      sceneActivities: els.sceneActivities.checked,
       sounds: { enabled: els.soundsEnabled.checked, volume: Number(els.soundVolume.value) },
       notifications: { enabled: els.notificationsEnabled.checked },
       colors: {
@@ -920,12 +922,30 @@ function updateBars(ctx, refHour) {
   }
 }
 
+// Attaches the pomodoro + conuco state consumed by the scene and the HUD.
+function attachPomodoro(ctx, nowMs) {
+  ctx.pomo = {
+    enabled: config.sceneActivities !== false,
+    active: !!(timer && timer.active),
+    mode: timer ? timer.mode : "work",
+    running: !!(timer && timer.running && !timer.paused),
+    paused: !!(timer && timer.paused && !timer.running),
+    completedWork: timer ? timer.completedWork : 0,
+    progress: timer ? timer.progressAt(nowMs) : 0,
+    duration: timer ? timer.duration : 0,
+    sessions: garden.sessions,
+    longBreakInterval: timer ? timer.config.longBreakInterval : (config.longBreakInterval || 4),
+  };
+  return ctx;
+}
+
 // --------------------------------------------------------------- HUD texts
 function updateLabelsNow() {
   lastLabels = {};
   if (!weatherState) return;
-  const ctx = buildRenderContext(weatherState, previewPseudo, Date.now(), lang);
-  updateHUD(ctx, Date.now());
+  const nowMs = Date.now();
+  const ctx = attachPomodoro(buildRenderContext(weatherState, previewPseudo, nowMs, lang), nowMs);
+  updateHUD(ctx, nowMs);
 }
 
 // Offline badge has a single source of truth (offlineState) so changing the
@@ -971,13 +991,19 @@ function updateHUD(ctx, nowMs) {
     setText(els.temp, `${Math.round(ctx.temp)}°`);
   }
 
+  // Scene activity (fisherman / conuco) while the pomodoro is active
+  const activity = pomodoroActivity(ctx.pomo, ctx.cond);
+
   // Bottom label
   if (active) {
     const paused = timer.paused && !timer.running;
     els.timerLabel.classList.add("accent");
     setText(els.timerLabel, paused ? t("timer.paused") : t("mode." + timer.mode));
-    els.modeChip.hidden = paused;
-    if (!paused) {
+    // On breaks the activity chip already describes the scene; avoid the
+    // redundant "Break · Break · Resting" stack while still using the chip.
+    const showModeChip = !paused && (!activity || timer.mode === "work");
+    els.modeChip.hidden = !showModeChip;
+    if (showModeChip) {
       const total = Math.max(1, timer.config.longBreakInterval || 4);
       const done = timer.mode === "work" ? (timer.completedWork % total) + 1 : null;
       setText(els.modeChip, done ? t("timer.workChip", { done, total }) : t("mode." + timer.mode));
@@ -986,6 +1012,14 @@ function updateHUD(ctx, nowMs) {
     els.timerLabel.classList.remove("accent");
     setText(els.timerLabel, formatCityTime(nowP, { hour12: config.display.hour12 }));
     els.modeChip.hidden = true;
+  }
+
+  if (activity) {
+    if (els.activityChip.hidden) els.activityChip.hidden = false;
+    els.activityChip.dataset.activity = activity;
+    setText(els.activityChip, t("activity." + activity));
+  } else if (!els.activityChip.hidden) {
+    els.activityChip.hidden = true;
   }
 
   // Buttons
@@ -1030,12 +1064,7 @@ function bindHUD() {
     updateLabelsNow();
   });
   els.btnReset.addEventListener("click", () => {
-    if (timer.active) {
-      timer.reset();
-      previewPseudo = null;
-      scrubbing = false;
-      updateLabelsNow();
-    }
+    resetPomodoro();
   });
 
   let keyboardScrub = false;
@@ -1175,11 +1204,34 @@ function scheduleFitRenderer() {
 }
 
 // ------------------------------------------------------------- frame loop
+// Resets the pomodoro; if it happened during a long break, the harvest is
+// skipped and the conuco starts a new cycle.
+function resetPomodoro() {
+  if (!timer || !timer.active) return;
+  if (timer.mode === "longBreak") garden = saveGarden({ sessions: 0 });
+  timer.reset();
+  previewPseudo = null;
+  scrubbing = false;
+  updateLabelsNow();
+}
+
 // Idempotent pomodoro tick: called from the rAF loop and from an interval
 // so alarms fire even when the tab is in the background.
 function tickPomodoro(nowMs) {
   const alert = timer.tick(nowMs);
-  if (alert) handleAlert(alert.kind);
+  if (alert) {
+    if (alert.kind === "work_finished") {
+      // One more grown conuco session; a long break starts with a ripe crop.
+      const interval = Math.max(1, Number(timer.config.longBreakInterval) || 4);
+      let sessions = garden.sessions + 1;
+      if (alert.nextMode === "longBreak") sessions = Math.max(sessions, interval);
+      garden = saveGarden({ sessions });
+    } else if (alert.finishedMode === "longBreak") {
+      // Harvest finished (or skipped): fresh soil for the next cycle.
+      garden = saveGarden({ sessions: 0 });
+    }
+    handleAlert(alert.kind);
+  }
 }
 
 function frame(ts) {
@@ -1192,7 +1244,7 @@ function frame(ts) {
   if (!weatherState) return;
   let ctx;
   try {
-    ctx = buildRenderContext(weatherState, previewPseudo, nowMs, lang);
+    ctx = attachPomodoro(buildRenderContext(weatherState, previewPseudo, nowMs, lang), nowMs);
     renderer.render(ctx, ts / 1000);
   } catch (err) {
     console.error("render error", err);

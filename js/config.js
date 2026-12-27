@@ -4,6 +4,7 @@
 export const STORAGE_PREFIX = "clima-pomodoro-pwa";
 export const CONFIG_KEY = `${STORAGE_PREFIX}:config:v1`;
 export const WEATHER_CACHE_KEY = `${STORAGE_PREFIX}:weather:v1`;
+export const GARDEN_KEY = `${STORAGE_PREFIX}:garden:v1`;
 
 export const DEFAULT_LOCATION = Object.freeze({
   name: "San Juan de los Morros",
@@ -45,6 +46,8 @@ export function defaultConfig() {
     display: { hour12: false },
     // "auto" = browser language (English fallback); "en" | "es"
     language: "auto",
+    // Pomodoro-driven scene activities (fisherman, conuco harvest)
+    sceneActivities: true,
   };
 }
 
@@ -128,7 +131,37 @@ export function sanitizeConfig(input) {
   const disp = isObj(src.display) ? src.display : {};
   out.display = { hour12: disp.hour12 === true };
   out.language = ["auto", "en", "es"].includes(src.language) ? src.language : "auto";
+  out.sceneActivities = src.sceneActivities !== false;
   return out;
+}
+
+// Persistent conuco state: work sessions completed since the last harvest.
+export function sanitizeGarden(input) {
+  const n = isObj(input) ? Number(input.sessions) : 0;
+  return { sessions: Number.isFinite(n) ? Math.max(0, Math.min(500, Math.round(n))) : 0 };
+}
+
+export function loadGarden(storage) {
+  const st = getStorage(storage);
+  if (!st) return sanitizeGarden(null);
+  try {
+    return sanitizeGarden(JSON.parse(st.getItem(GARDEN_KEY) || "null"));
+  } catch {
+    return sanitizeGarden(null);
+  }
+}
+
+export function saveGarden(garden, storage) {
+  const clean = sanitizeGarden(garden);
+  const st = getStorage(storage);
+  if (st) {
+    try {
+      st.setItem(GARDEN_KEY, JSON.stringify(clean));
+    } catch {
+      /* quota full or private mode: the app keeps working in memory */
+    }
+  }
+  return clean;
 }
 
 function getStorage(storage) {
