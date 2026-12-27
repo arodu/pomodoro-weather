@@ -26,9 +26,10 @@ export const REF_W = 210;              // classic scene width in logical units
 // (horizon at 96) extended horizontally. The lake reaches down to 190 so the
 // foreground bank sits right above the compact HUD strip (no empty band).
 export const LAND_HORIZON = 96;
-export const LAND_BAND = 190;
+export const LAND_BAND = 190;          // wide/landscape: foreground bank on the HUD strip
+export const WIDGET_BAND = 153;        // desktop widget: classic 96/153/210 proportions
 export const LAND_HEIGHT = 360;        // default landscape canvas height in pixels
-export const LANDSCAPE_ASPECT = 0.8;   // aspect >= 0.8 -> landscape/world-wide layout
+export const LANDSCAPE_ASPECT = 0.8;   // aspect >= 0.8 -> world-wide layout (wide/widget)
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const clamp01 = (v) => clamp(v, 0, 1);
@@ -98,19 +99,51 @@ export function moonPhaseFraction(utcMs) {
 // Copy the extra palettes (hex keys already converted by buildPalettes)
 const BASE_PALETTES = buildPalettes();
 
-// Canvas size for a given container aspect ratio:
+// Layout mode for a container size. Phones/PWA use portrait or wide; the
+// desktop host (pywebview) additionally uses square "widget" and "mini" modes.
+export function layoutModeFor(width, height, desktop = false) {
+  const w = Number(width) > 0 ? Number(width) : 390;
+  const h = Number(height) > 0 ? Number(height) : 844;
+  const aspect = w / h;
+  if (desktop) {
+    if (Math.max(w, h) <= 200) return "mini";
+    if (aspect >= 1.3) return "wide";
+    if (aspect >= 0.8) return "widget";
+    return "portrait";
+  }
+  return aspect < 0.8 ? "portrait" : "wide";
+}
+
+// Canvas size for a container aspect ratio and layout mode:
 //  - portrait (< 0.8): 240 x H logical pixels, H in [420, 600] (phone framing)
-//  - landscape/world-wide (>= 0.8): H ~ viewHeight/2 (240..420) so pixels scale
-//    by a crisp ~2x on the real screen, W = H * aspect (max 1280)
-export function sceneCanvasSize(aspect, viewHeight = 0) {
+//  - wide (>= 0.8): H ~ viewHeight/2 (240..420) so pixels scale ~2x on screen,
+//    W = H * aspect (max 1280), lake down to 190/210 (bank on the HUD strip)
+//  - widget (desktop square/compact window): 1:1 CSS pixels (accent crisp like
+//    the desktop widget); mini (<= 200 px) renders a 240 px tall canvas (2x)
+//    that CSS scales down.
+export function sceneCanvasSize(aspect, viewHeight = 0, mode = null) {
   const a = Number(aspect) > 0 ? Number(aspect) : VIEW_W / VIEW_H;
-  if (a >= LANDSCAPE_ASPECT) {
-    const height = clamp(Math.round((Number(viewHeight) || LAND_HEIGHT * 2) / 2), 240, 420);
+  const vh = Number(viewHeight) || 0;
+  let m = mode;
+  if (m !== "portrait" && m !== "wide" && m !== "widget") {
+    m = a >= LANDSCAPE_ASPECT ? "wide" : "portrait";
+  }
+  if (m === "widget") {
+    if (vh > 0 && vh <= 200) {
+      const height = 240;
+      return { width: Math.max(200, Math.round(height * a)), height, mode: "widget" };
+    }
+    const height = clamp(Math.round(vh || 320), 220, 700);
+    const width = clamp(Math.round(height * a), 200, 1400);
+    return { width, height, mode: "widget" };
+  }
+  if (m === "wide") {
+    const height = clamp(Math.round((vh || LAND_HEIGHT * 2) / 2), 240, 420);
     const width = clamp(Math.round(height * a), 280, 1280);
-    return { width, height };
+    return { width, height, mode: "wide" };
   }
   const height = clamp(Math.round(VIEW_W / a), 420, 600);
-  return { width: VIEW_W, height };
+  return { width: VIEW_W, height, mode: "portrait" };
 }
 
 export class SceneRenderer {
@@ -123,17 +156,24 @@ export class SceneRenderer {
     else if (!height) height = Math.round((width * VIEW_H) / VIEW_W);
     this.W = clamp(width, 200, 1400);
     this.H = clamp(height, 200, 700);
-    // In landscape the scene uses the desktop widget proportions in a taller
-    // "world" of 210 logical units and widens it horizontally (LW logical).
-    this.landscape = this.W / this.H >= LANDSCAPE_ASPECT;
-    if (this.landscape) {
-      this.S = this.H / REF_W;
-      this.HOR = Math.round(LAND_HORIZON * this.S);
-      this.WB = Math.round(LAND_BAND * this.S);
-    } else {
+    // Scene mode:
+    //  - portrait: phone framing (extra sky + water)
+    //  - wide: desktop proportions in a tall 210-logical world, widened, lake
+    //    down to 190/210 so the bank sits on the compact HUD strip
+    //  - widget: classic desktop proportions (96 horizon / 153 lake-band / 210)
+    const mode = ["portrait", "wide", "widget"].includes(size.mode)
+      ? size.mode
+      : (this.W / this.H >= LANDSCAPE_ASPECT ? "wide" : "portrait");
+    this.mode = mode;
+    this.landscape = mode !== "portrait";
+    if (mode === "portrait") {
       this.S = this.W / REF_W;
       this.HOR = Math.round(this.H * HORIZON_RATIO);
       this.WB = Math.round(this.H * BAND_RATIO);
+    } else {
+      this.S = this.H / REF_W;
+      this.HOR = Math.round(LAND_HORIZON * this.S);
+      this.WB = Math.round((mode === "widget" ? WIDGET_BAND : LAND_BAND) * this.S);
     }
     this.px = (v) => Math.round(v * this.S);          // logical size -> canvas px
     this.LW = this.W / this.S;                        // world width in logical units

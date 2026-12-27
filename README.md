@@ -14,8 +14,20 @@ The service worker and geolocation need `localhost` or HTTPS (not `file://`).
 ## Tests
 
 ```bash
-npm test
+npm test              # pure web modules (Node)
+npm run test:desktop  # desktop host helpers (Python unittest)
 ```
+
+## Desktop widget (Linux, pywebview)
+
+Same codebase as the web PWA, wrapped in a small native window (frameless widget, drag anywhere, 8 resize grips, right-click menu, size presets 120–420 px, native notifications).
+
+```bash
+./desktop/install.sh            # creates .venv with pywebview + app menu entry (--autostart optional)
+.venv/bin/python desktop/app.py # run it directly
+```
+
+Needs PyGObject + WebKit2 4.1 (Debian/Ubuntu: `python3-gi gir1.2-webkit2-4.1`; Arch: `python-gobject webkit2gtk-4.1`). Window bounds are saved in `~/.config/weather-pomodoro/window.json`.
 
 ## Deploy (GitHub Pages)
 

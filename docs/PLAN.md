@@ -19,7 +19,8 @@ Status as of 2026-12-26. Reference: `../clima-pomodoro` (desktop).
 - [x] PWA icons (192/512/maskable/apple) derived from the original desktop icon (`assets/icon-source.png`).
 - [x] Responsive portrait + landscape/car layout: wide desktop-like world (Los Morros centered, extended hills/grove/reeds/lake), compact bottom HUD strip in landscape, `orientation: any`.
 - [x] Review fixes: `barSignature`, `refreshWeather` race with location change, `maybeTravelCheck` only with `granted` permission, keyboard slider, reset refreshes weather, empty numeric fields use defaults, pomodoro with chained schedule and interval tick.
-- [x] Node tests (22) + headless visual verification (portrait and landscape sizes, 9 weathers) + offline.
+- [x] Node tests (24) + desktop host unit tests (15) + headless visual verification (portrait, landscape and desktop widget/mini sizes, 9 weathers) + offline + real pywebview self-test.
+- [x] Desktop widget (pywebview, Linux): same codebase as the PWA, frameless always-on-top window, drag anywhere, 8 resize grips with dynamic re-layout (portrait/wide/widget/mini), size presets 120–420 px from context menu, native notifications/sound fallbacks, window bounds persisted, settings/onboarding auto-expand, single-instance lock, `desktop/install.sh`.
 
 ## Phase 2 — Scene parity and events (PENDING)
 

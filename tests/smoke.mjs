@@ -11,7 +11,7 @@ import {
 } from "../js/weather.js";
 import { PomodoroTimer } from "../js/pomodoro.js";
 import { buildPalettes, blendPal, PALETTE_NAMES, PALETTE_KEYS, BASE_PALETTES_HEX } from "../js/palettes.js";
-import { moonPhaseFraction, sceneCanvasSize } from "../js/scene.js";
+import { moonPhaseFraction, sceneCanvasSize, layoutModeFor } from "../js/scene.js";
 import {
   SUPPORTED_LANGS, STRINGS, detectBrowserLanguage, resolveLanguage, translate, makeTranslator,
 } from "../js/i18n.js";
@@ -194,13 +194,32 @@ test("translations: placeholders, fallback and complete tables", () => {
   for (const k of esKeys) assert.ok(k in STRINGS.en, `missing en key ${k}`);
   assert.equal(esKeys.length, enKeys.length);
 });
-test("sceneCanvasSize: portrait vs landscape", () => {
-  assert.deepEqual(sceneCanvasSize(390 / 844, 844), { width: 240, height: 519 });
-  assert.deepEqual(sceneCanvasSize(360 / 640, 640), { width: 240, height: 427 });
-  assert.deepEqual(sceneCanvasSize(1280 / 720, 720), { width: 640, height: 360 });
-  assert.deepEqual(sceneCanvasSize(800 / 480, 480), { width: 400, height: 240 });
-  assert.deepEqual(sceneCanvasSize(1920 / 1080, 1080), { width: 747, height: 420 });
-  assert.deepEqual(sceneCanvasSize(1200 / 630, 630), { width: 600, height: 315 });
+test("sceneCanvasSize: portrait vs landscape/wide", () => {
+  assert.deepEqual(sceneCanvasSize(390 / 844, 844), { width: 240, height: 519, mode: "portrait" });
+  assert.deepEqual(sceneCanvasSize(360 / 640, 640), { width: 240, height: 427, mode: "portrait" });
+  assert.deepEqual(sceneCanvasSize(1280 / 720, 720), { width: 640, height: 360, mode: "wide" });
+  assert.deepEqual(sceneCanvasSize(800 / 480, 480), { width: 400, height: 240, mode: "wide" });
+  assert.deepEqual(sceneCanvasSize(1920 / 1080, 1080), { width: 747, height: 420, mode: "wide" });
+  assert.deepEqual(sceneCanvasSize(1200 / 630, 630), { width: 600, height: 315, mode: "wide" });
+});
+test("sceneCanvasSize: desktop widget (1:1) and mini (2x canvas)", () => {
+  assert.deepEqual(sceneCanvasSize(1, 340, "widget"), { width: 340, height: 340, mode: "widget" });
+  assert.deepEqual(sceneCanvasSize(420 / 420, 420, "widget"), { width: 420, height: 420, mode: "widget" });
+  assert.deepEqual(sceneCanvasSize(420 / 520, 520, "widget"), { width: 420, height: 520, mode: "widget" });
+  assert.deepEqual(sceneCanvasSize(1, 120, "widget"), { width: 240, height: 240, mode: "widget" });
+  assert.deepEqual(sceneCanvasSize(1, 180, "widget"), { width: 240, height: 240, mode: "widget" });
+});
+test("layoutModeFor: browser vs desktop host", () => {
+  assert.equal(layoutModeFor(390, 844, false), "portrait");
+  assert.equal(layoutModeFor(1280, 720, false), "wide");
+  assert.equal(layoutModeFor(800, 480, false), "wide");
+  assert.equal(layoutModeFor(340, 340, true), "widget");
+  assert.equal(layoutModeFor(420, 420, true), "widget");
+  assert.equal(layoutModeFor(300, 500, true), "portrait");
+  assert.equal(layoutModeFor(120, 120, true), "mini");
+  assert.equal(layoutModeFor(180, 160, true), "mini");
+  assert.equal(layoutModeFor(1280, 720, true), "wide");
+  assert.equal(layoutModeFor(390, 844, true), "portrait");
 });
 
 console.log("distance / travel");

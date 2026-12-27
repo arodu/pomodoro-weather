@@ -10,7 +10,7 @@ import {
   formatCityDate, shouldRelocate,
 } from "./weather.js";
 import { PomodoroTimer } from "./pomodoro.js";
-import { SceneRenderer, sceneCanvasSize } from "./scene.js";
+import { SceneRenderer, sceneCanvasSize, layoutModeFor } from "./scene.js";
 import { makeTranslator, resolveLanguage } from "./i18n.js";
 
 const $ = (id) => document.getElementById(id);
@@ -63,6 +63,14 @@ let rafStarted = false;
 let lastFrameTs = 0;
 let lang = "en";
 let t = makeTranslator("en");
+// Desktop host (pywebview) state
+const DESKTOP_PARAM = new URLSearchParams(location.search).get("desktop") === "1";
+let desktopHost = DESKTOP_PARAM;
+let desktopApiObj = null;
+let desktopBounds = null;   // last known native window bounds {x, y, width, height}
+let desktopOnTop = true;
+let desktopDragging = false;
+let ctxMenu = null;
 const REFRESH_CHECK_MS = 20000;
 const TRAVEL_CHECK_GAP_MS = 15 * 60 * 1000;
 
@@ -107,7 +115,247 @@ function applyLanguage() {
   if (metaDesc) metaDesc.setAttribute("content", t("app.description"));
   applyStaticTranslations();
   lastLabels = {};
+  refreshContextMenu();
   if (weatherState) updateLabelsNow();
+}
+
+// ---------------------------------------------------------------- desktop host
+function desktopApi() {
+  return (window.pywebview && window.pywebview.api) || desktopApiObj || null;
+}
+
+// Safe bridge call: resolves to undefined in the browser or when the API is missing.
+function desktopCall(name, ...args) {
+  const api = desktopApi();
+  if (!api || typeof api[name] !== "function") return Promise.resolve(undefined);
+  try {
+    return Promise.resolve(api[name](...args)).catch(() => undefined);
+  } catch {
+    return Promise.resolve(undefined);
+  }
+}
+
+function dialogIsOpen() {
+  return !!(els.dialog && (els.dialog.open || els.dialog.hasAttribute("open")));
+}
+
+// In the desktop host the window is expanded to a usable size while the
+// settings dialog or the onboarding sheet is open (they do not fit in a mini
+// window), then restored to the widget bounds.
+function updateDesktopExpand() {
+  if (!desktopHost) return;
+  desktopCall("settings_mode", dialogIsOpen() || !els.onboarding.hidden);
+}
+
+function setOnboardingVisible(visible) {
+  els.onboarding.hidden = !visible;
+  updateDesktopExpand();
+}
+
+function initDesktopBridge() {
+  const api = desktopApi();
+  if (!api) return;
+  desktopApiObj = api;
+  if (!desktopHost) {
+    desktopHost = true;
+    document.documentElement.classList.add("desktop-host");
+    fitRenderer();
+    if (weatherState) updateLabelsNow();
+  }
+  document.documentElement.classList.add("desktop-app");
+  buildResizeGrips();
+  initContextMenu();
+  getDesktopBounds().then(() => {
+    syncDesktopState();
+    updateDesktopExpand();
+  });
+  window.__desktopReady = true;
+}
+
+function syncDesktopState() {
+  const app = document.getElementById("app");
+  if (!app) return;
+  app.classList.toggle("dragging", desktopDragging);
+  app.classList.toggle("on-top", !!desktopOnTop);
+}
+
+async function getDesktopBounds() {
+  const api = desktopApi();
+  if (api && typeof api.get_bounds === "function") {
+    try {
+      const b = await api.get_bounds();
+      if (b && typeof b.width === "number") {
+        desktopBounds = b;
+        if (typeof b.on_top === "boolean") desktopOnTop = b.on_top;
+        return b;
+      }
+    } catch { /* ignore */ }
+  }
+  return desktopBounds;
+}
+
+function startWindowDrag(ev) {
+  if (ev.button !== 0 || !desktopApi()) return;
+  const target = ev.target;
+  if (target && target.closest && target.closest("button, input, select, textarea, a, label, dialog, .sheet-backdrop, #ctxMenu, .resize-grip, .no-drag")) return;
+  if (dialogIsOpen() || !els.onboarding.hidden) return;
+  if (!desktopBounds) return;
+  const start = { x: desktopBounds.x, y: desktopBounds.y };
+  const startPtr = { x: ev.clientX, y: ev.clientY };
+  let pending = null, raf = 0, moved = false;
+  const apply = () => {
+    raf = 0;
+    if (!pending) return;
+    desktopCall("move_to", pending.x, pending.y).then((b) => {
+      if (b && typeof b.x === "number") desktopBounds = b;
+    });
+  };
+  const move = (e) => {
+    const dx = e.clientX - startPtr.x, dy = e.clientY - startPtr.y;
+    if (!moved && Math.abs(dx) + Math.abs(dy) < 2) return;
+    if (!moved) { moved = true; desktopDragging = true; syncDesktopState(); }
+    pending = { x: Math.round(start.x + dx), y: Math.round(start.y + dy) };
+    if (!raf) raf = requestAnimationFrame(apply);
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", up);
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    if (moved) {
+      if (pending) desktopCall("move_to", pending.x, pending.y).then((b) => { if (b && typeof b.x === "number") desktopBounds = b; });
+      desktopCall("save_state");
+    }
+    desktopDragging = false;
+    syncDesktopState();
+  };
+  try { if (target && target.setPointerCapture) target.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", up);
+}
+
+function buildResizeGrips() {
+  if (document.getElementById("resizeGrips")) return;
+  const wrap = document.createElement("div");
+  wrap.id = "resizeGrips";
+  wrap.setAttribute("aria-hidden", "true");
+  for (const dir of ["n", "s", "e", "w", "ne", "nw", "se", "sw"]) {
+    const g = document.createElement("div");
+    g.className = "resize-grip grip-" + dir;
+    g.dataset.dir = dir;
+    g.addEventListener("pointerdown", (ev) => startGripResize(ev, g, dir));
+    wrap.appendChild(g);
+  }
+  document.body.appendChild(wrap);
+}
+
+function startGripResize(ev, grip, dir) {
+  if (ev.button !== 0 || !desktopApi() || !desktopBounds) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const startPtr = { x: ev.clientX, y: ev.clientY };
+  const start = { x: desktopBounds.x, y: desktopBounds.y, width: desktopBounds.width, height: desktopBounds.height };
+  const MIN = 120;
+  let pending = null, raf = 0;
+  const apply = () => {
+    raf = 0;
+    if (!pending) return;
+    desktopCall("set_bounds", pending.x, pending.y, pending.width, pending.height).then((b) => {
+      if (b && typeof b.width === "number") desktopBounds = b;
+    });
+  };
+  const move = (e) => {
+    const dx = e.clientX - startPtr.x, dy = e.clientY - startPtr.y;
+    let { x, y, width, height } = start;
+    if (dir.includes("e")) width = start.width + dx;
+    if (dir.includes("s")) height = start.height + dy;
+    if (dir.includes("w")) { width = start.width - dx; x = start.x + dx; }
+    if (dir.includes("n")) { height = start.height - dy; y = start.y + dy; }
+    if (width < MIN) { if (dir.includes("w")) x -= (MIN - width); width = MIN; }
+    if (height < MIN) { if (dir.includes("n")) y -= (MIN - height); height = MIN; }
+    pending = { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+    if (!raf) raf = requestAnimationFrame(apply);
+  };
+  const up = () => {
+    grip.removeEventListener("pointermove", move);
+    grip.removeEventListener("pointerup", up);
+    grip.removeEventListener("pointercancel", up);
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    if (pending) {
+      desktopCall("set_bounds", pending.x, pending.y, pending.width, pending.height).then((b) => {
+        if (b && typeof b.width === "number") desktopBounds = b;
+        desktopCall("save_state");
+      });
+    }
+  };
+  try { grip.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+  grip.addEventListener("pointermove", move);
+  grip.addEventListener("pointerup", up);
+  grip.addEventListener("pointercancel", up);
+}
+
+function initContextMenu() {
+  ctxMenu = document.getElementById("ctxMenu");
+  if (!ctxMenu || ctxMenu.dataset.bound) return;
+  ctxMenu.dataset.bound = "1";
+  ctxMenu.addEventListener("click", (ev) => {
+    const btn = ev.target.closest && ev.target.closest("button[data-action]");
+    if (!btn) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const action = btn.dataset.action;
+    hideContextMenu();
+    if (action === "toggle") {
+      previewPseudo = null;
+      scrubbing = false;
+      timer.toggle(Date.now());
+      updateLabelsNow();
+    } else if (action === "reset") {
+      if (timer.active) timer.reset();
+      previewPseudo = null;
+      scrubbing = false;
+      updateLabelsNow();
+    } else if (action === "refresh") {
+      refreshWeather(true);
+    } else if (action === "size") {
+      const size = Number(btn.dataset.size) || 340;
+      desktopCall("set_size", size, size).then((b) => { if (b && typeof b.width === "number") desktopBounds = b; });
+    } else if (action === "ontop") {
+      desktopCall("set_on_top", !desktopOnTop).then((b) => {
+        if (b && typeof b.on_top === "boolean") desktopOnTop = b.on_top;
+        syncDesktopState();
+      });
+    } else if (action === "settings") {
+      openSettings();
+    } else if (action === "quit") {
+      desktopCall("quit");
+    }
+  });
+}
+
+function refreshContextMenu() {
+  if (!ctxMenu) return;
+  const toggle = document.getElementById("ctxToggleLabel");
+  if (toggle) setText(toggle, timer && timer.running ? t("ctx.pause") : t("ctx.start"));
+  const mark = document.getElementById("ctxOnTopMark");
+  if (mark) mark.style.visibility = desktopOnTop ? "visible" : "hidden";
+}
+
+function showContextMenu(x, y) {
+  if (!ctxMenu) return;
+  refreshContextMenu();
+  ctxMenu.hidden = false;
+  const r = ctxMenu.getBoundingClientRect();
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const left = Math.min(Math.max(4, x), Math.max(4, vw - r.width - 4));
+  const top = Math.min(Math.max(4, y), Math.max(4, vh - r.height - 4));
+  ctxMenu.style.left = left + "px";
+  ctxMenu.style.top = top + "px";
+}
+
+function hideContextMenu() {
+  if (ctxMenu) ctxMenu.hidden = true;
 }
 
 function effectiveLocation() {
@@ -156,7 +404,7 @@ function ensureAudio() {
 function playChime(volume = 0.7) {
   try {
     ensureAudio();
-    if (!audioCtx) return;
+    if (!audioCtx) return false;
     const v = Math.max(0.0002, 0.25 * Math.max(0, Math.min(1, Number(volume) || 0)));
     const t0 = audioCtx.currentTime;
     for (const [freq, delay] of [[880, 0], [1174.7, 0.18], [1318.5, 0.34]]) {
@@ -171,18 +419,33 @@ function playChime(volume = 0.7) {
       osc.start(t0 + delay);
       osc.stop(t0 + delay + 0.55);
     }
-  } catch { /* silent */ }
+    return true;
+  } catch { return false; }
 }
 
 function handleAlert(kind) {
   const isWork = kind === "work_finished";
   const body = isWork ? t("alert.workBody") : t("alert.breakBody");
-  if (config.notifications.enabled && "Notification" in window && Notification.permission === "granted") {
-    try {
-      new Notification("Pomodoro", { body, icon: "./assets/icon-192.png", tag: "clima-pomodoro" });
-    } catch { /* some browsers require a SW; ignore */ }
+  if (config.notifications.enabled) {
+    if (desktopHost) {
+      const icon = new URL("./assets/icon-192.png", location.href).href;
+      desktopCall("notify", "Pomodoro", body, icon).then((ok) => {
+        if (!ok && "Notification" in window && Notification.permission === "granted") {
+          try {
+            new Notification("Pomodoro", { body, icon: "./assets/icon-192.png", tag: "clima-pomodoro" });
+          } catch { /* ignore */ }
+        }
+      });
+    } else if ("Notification" in window && Notification.permission === "granted") {
+      try {
+        new Notification("Pomodoro", { body, icon: "./assets/icon-192.png", tag: "clima-pomodoro" });
+      } catch { /* some browsers require a SW; ignore */ }
+    }
   }
-  if (config.sounds.enabled) playChime(config.sounds.volume);
+  if (config.sounds.enabled) {
+    const ok = playChime(config.sounds.volume);
+    if (!ok && desktopHost) desktopCall("play_sound");
+  }
   toast(isWork ? t("alert.workToast") : t("alert.breakToast"));
 }
 
@@ -295,7 +558,7 @@ async function maybeTravelCheck(force = false) {
 
 async function applyLocationChoice(loc, { showToast = true } = {}) {
   config = saveConfig({ ...config, location: loc });
-  els.onboarding.hidden = true;
+  setOnboardingVisible(false);
   weatherState = loadWeatherCache(loc) || fallbackState(loc);
   barSignature = "";
   updateLabelsNow();
@@ -403,6 +666,10 @@ function fillSettingsForm() {
 }
 
 function updateNotifMsg() {
+  if (desktopHost) {
+    els.notifMsg.textContent = t("notif.native");
+    return;
+  }
   if (!("Notification" in window)) {
     els.notifMsg.textContent = t("notif.unsupported");
     return;
@@ -415,11 +682,13 @@ function openSettings() {
   fillSettingsForm();
   if (typeof els.dialog.showModal === "function") els.dialog.showModal();
   else els.dialog.setAttribute("open", "");
+  updateDesktopExpand();
 }
 
 function closeSettings() {
   if (typeof els.dialog.close === "function") els.dialog.close();
   else els.dialog.removeAttribute("open");
+  updateDesktopExpand();
 }
 
 function bindSettings() {
@@ -455,6 +724,7 @@ function bindSettings() {
   els.soundVolume.addEventListener("input", () => { /* applied on save; the test uses the current value */ });
 
   els.notifPermBtn.addEventListener("click", async () => {
+    if (desktopHost) { updateNotifMsg(); return; }
     if (!("Notification" in window)) { updateNotifMsg(); return; }
     try {
       const res = await Notification.requestPermission();
@@ -480,7 +750,7 @@ function bindSettings() {
     weatherState = fallbackState(DEFAULT_LOCATION);
     barSignature = "";
     closeSettings();
-    els.onboarding.hidden = false;
+    setOnboardingVisible(true);
     applyLanguage();
     refreshWeather(true);
     toast(t("settings.resetDone"));
@@ -526,10 +796,10 @@ function bindSettings() {
       barSignature = "";
       updateLabelsNow();
       if (config.location) {
-        els.onboarding.hidden = true;
+        setOnboardingVisible(false);
         refreshWeather(true);
       } else {
-        els.onboarding.hidden = false;
+        setOnboardingVisible(true);
       }
     }
     toast(t("settings.saved"));
@@ -731,26 +1001,66 @@ function bindGlobal() {
   window.addEventListener("online", () => { refreshWeather(); });
   window.addEventListener("offline", () => { els.offlineBadge.textContent = t("offline.short"); els.offlineBadge.hidden = false; });
   els.dialog.addEventListener("click", (e) => { if (e.target === els.dialog) closeSettings(); });
-  let resizeTimer = null;
-  window.addEventListener("resize", () => {
-    clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      fitRenderer();
-      if (weatherState) updateLabelsNow();
-    }, 180);
-  });
+  els.dialog.addEventListener("close", () => { updateDesktopExpand(); });
+  const app = document.getElementById("app");
+  if (typeof ResizeObserver !== "undefined" && app) {
+    const ro = new ResizeObserver(() => scheduleFitRenderer());
+    ro.observe(app);
+  }
+  window.addEventListener("resize", scheduleFitRenderer);
+  if (desktopHost) {
+    if (app) app.addEventListener("pointerdown", startWindowDrag);
+    window.addEventListener("contextmenu", (ev) => {
+      if (!desktopHost) return;
+      ev.preventDefault();
+      showContextMenu(ev.clientX, ev.clientY);
+    });
+    window.addEventListener("pointerdown", (ev) => {
+      if (ctxMenu && !ctxMenu.hidden && !(ev.target.closest && ev.target.closest("#ctxMenu"))) hideContextMenu();
+    }, true);
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && ctxMenu && !ctxMenu.hidden) hideContextMenu();
+    });
+    window.addEventListener("blur", hideContextMenu);
+  }
 }
 
-// Fits the scene canvas to the container's real aspect ratio: portrait phones
-// get 240xH (H 420..600) and landscape/wide screens get a desktop-like wide
-// world (H 360, W = 360 * aspect) with the classic scene centered.
+// Fits the layout class + scene canvas to the container's real size:
+//  - browser PWA: portrait (tall) or wide (landscape strip)
+//  - desktop host: also widget (square/compact, 1:1 canvas) and mini (<= 200)
+function applyLayoutClass(layout) {
+  const cl = document.documentElement.classList;
+  for (const m of ["portrait", "wide", "widget", "mini"]) {
+    if (m !== layout) cl.remove("layout-" + m);
+  }
+  cl.add("layout-" + layout);
+  const app = document.getElementById("app");
+  if (app) app.dataset.layout = layout;
+}
+
 function fitRenderer() {
   const app = document.getElementById("app");
-  const w = app ? app.clientWidth : 0, h = app ? app.clientHeight : 0;
-  const aspect = w > 0 && h > 0 ? w / h : 240 / 520;
-  const size = sceneCanvasSize(aspect, h);
-  if (renderer && renderer.W === size.width && renderer.H === size.height) return;
+  // Layout is decided by the viewport (in the browser #app is capped at 460px
+  // in portrait, which would otherwise keep it stuck in portrait when the
+  // window is widened; in the pywebview host the app fills the window).
+  const vw = window.innerWidth || (app && app.clientWidth) || 0;
+  const vh = window.innerHeight || (app && app.clientHeight) || 0;
+  const width = vw > 0 ? vw : 240, height = vh > 0 ? vh : 520;
+  const layout = layoutModeFor(width, height, desktopHost);
+  applyLayoutClass(layout);
+  const sceneMode = layout === "mini" ? "widget" : layout;
+  const size = sceneCanvasSize(width / height, height, sceneMode);
+  if (renderer && renderer.W === size.width && renderer.H === size.height && renderer.mode === size.mode) return;
   renderer = new SceneRenderer(els.canvas, size);
+}
+
+let fitTimer = null;
+function scheduleFitRenderer() {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(() => {
+    fitRenderer();
+    if (weatherState) updateLabelsNow();
+  }, 90);
 }
 
 // ------------------------------------------------------------- frame loop
@@ -783,6 +1093,7 @@ function frame(ts) {
 
 // ------------------------------------------------------------------ startup
 function registerSW() {
+  if (desktopHost) return; // desktop: files are local, offline is native
   if (!("serviceWorker" in navigator)) return;
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => { /* no SW: the app keeps working */ });
@@ -791,6 +1102,7 @@ function registerSW() {
 
 function init() {
   timer = new PomodoroTimer(config);
+  if (desktopHost) document.documentElement.classList.add("desktop-host");
   fitRenderer();
   buildBars();
   applyTheme();
@@ -798,10 +1110,13 @@ function init() {
   bindSettings();
   bindHUD();
   bindGlobal();
+  if (desktopHost) initContextMenu();
+  window.addEventListener("pywebviewready", initDesktopBridge, { once: true });
+  if (window.pywebview && window.pywebview.api) initDesktopBridge();
 
   const loc = effectiveLocation();
   weatherState = config.location ? (loadWeatherCache(loc) || fallbackState(loc)) : fallbackState(loc);
-  if (!config.location) els.onboarding.hidden = false;
+  if (!config.location) setOnboardingVisible(true);
   applyLanguage();
   refreshWeather(true);
   if (config.location && config.followLocation) maybeTravelCheck(true);
