@@ -1,6 +1,6 @@
 # Parity plan and checklist
 
-Status as of 2026-12-26. Reference: `../clima-pomodoro` (desktop).
+Status as of 2026-12-27. Reference: `../clima-pomodoro` (desktop).
 
 ## Phase 1 — PWA base (DONE)
 
@@ -23,23 +23,28 @@ Status as of 2026-12-26. Reference: `../clima-pomodoro` (desktop).
 - [x] Node tests (24) + desktop host unit tests (15) + headless visual verification (portrait, landscape and desktop widget/mini sizes, 9 weathers) + offline + real pywebview self-test.
 - [x] Desktop widget (pywebview, Linux): same codebase as the PWA, frameless always-on-top window, drag anywhere, 8 resize grips with dynamic re-layout (portrait/wide/widget/mini), size presets 120–420 px from context menu, native notifications/sound fallbacks, window bounds persisted, settings/onboarding auto-expand, single-instance lock, `desktop/install.sh`.
 
-## Phase 2 — Scene parity and events (PENDING)
+## Phase 2 — Scene parity and events (DONE / remaining polish)
 
-- [ ] Desktop sky events: satellite, airplane with red light, Venus (morning/evening star), lunar halo/parhelia, cloud veil, lunar eclipse (dates `LUNAR_ECLIPSES`), crepuscular rays, heat lightning.
-- [ ] Meteor showers by date (`METEOR_SHOWERS`: Quadrantids, Lyrids, Eta Aquariids, Perseids, Orionids, Leonids, Geminids, Ursids) instead of a generic probability.
-- [ ] Sun shower (`sun_shower`) as an event with a cycle and rainbow tied to it (today the rainbow is a simple sine function).
-- [ ] Snow accumulation on the ground, roofs/trees and snowdrifts (hail in strong storms is already there).
-- [x] Single actor boat: moored, occasional crossing, or heading out to fish with rower/rod/buoy/bite/lantern/return.
-- [ ] Remaining living scene: fisherman on the pier (shared with the boat), ducks, heron, butterflies/dragonfly, capybara, flickering TV, water lilies, fireworks reflection.
+- [x] Desktop sky events: satellite, airplane with red light, Venus (morning/evening star), lunar halo/parhelia, cloud veil, lunar eclipse (dates `LUNAR_ECLIPSES`), crepuscular rays, heat lightning.
+- [x] Meteor showers by date (`METEOR_SHOWERS`: Quadrantids, Lyrids, Eta Aquariids, Perseids, Orionids, Leonids, Geminids) instead of a generic probability.
+- [x] Sun shower (`sun_shower`) as an event with a cycle and rainbow tied to it.
+- [x] Snow accumulation on the ground, roofs/trees and snowdrifts (melts after snowfall).
+- [x] Single actor boat: moored, occasional crossing, or heading out to fish with rower/rod/buoy/bite/lantern/return; fishing spots rotate across the lake (center, cove, shore, morros, pool, dock).
+- [x] Pomodoro ↔ scene: work session sends the fisherman out on the boat (even sessions) or the pier (odd sessions) for the configured duration; bad weather keeps him sheltered under the cabin eave with lantern and nets; short breaks rest on the dock; long breaks harvest the conuco; timer reset rows the boat back to the dock instead of teleporting; pausing freezes rowing and bites.
+- [x] Dynamic wake: expanding ripple rings reused from the rain rings, spawned along the path the boat passed and fading out (no static hull strokes).
+- [x] Persistent conuco next to the cabin: growth stages from completed work sessions, local-storage persistence, long-break harvest with farmer + basket, `sceneActivities` setting and localized HUD activity chip.
+- [ ] Remaining living scene: ducks, heron, butterflies/dragonfly, capybara, flickering TV, water lilies, fireworks reflection.
 - [x] Trees by species (samán/ceiba/cují/araguaney) with cel-shaded template by size and Mar–Apr blooming (partial Feb/May); palms/chaguaramos.
 - [ ] Hi-bit details: polish canopy shading, cloud/tree reflections, cloud layout, quality/performance options on slow phones (lower fps or logical resolution).
-- [ ] Missing weather-linked events: `heat lightning`, gusts (`wind_boost`), opening fog (`fog_open`), wind affecting rain/leaves/smoke with the same desktop formula (partially done).
+- [x] Weather-linked events: `heat lightning`, gusts (`wind_boost`), opening fog (`fog_open`).
+- [ ] Wind affecting rain with the same desktop formula (smoke drift and tree/palm/reeds sway already follow wind).
 
 ## Phase 3 — PWA / UX (PENDING)
 
 - [ ] “Install app” button/prompt (`beforeinstallprompt`) and iOS guide (Share → Add to Home Screen).
 - [ ] New SW version prompt (“Update”) and controlled reload.
 - [ ] Export/import settings (JSON) and reset location only.
+- [x] Scene activities setting (Settings → Scene) and localized HUD activity chip for the pomodoro-driven scene actions.
 - [x] Language setting: English and Spanish UI (weather labels and dates too), default `auto` = browser language with English fallback; `<select>` in Settings; tests assert en/es key parity.
 - [ ] Units: optional °F; 12/24 h clock already exists in config (add a control in the dialog if desired).
 - [ ] Weather detail screen (feels-like temp, wind, rain prob.) and moon phase.
