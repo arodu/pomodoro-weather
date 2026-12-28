@@ -313,6 +313,8 @@ export class SceneRenderer {
     // Pomodoro-driven boat, dynamic ripple wake and conuco
     this._boatPose = null;   // last drawn boat pose (return animation + wake)
     this._returning = null;  // boat rowing back to the dock after an interruption
+    this._ambientMutedKey = null; // ambient voyage key muted after a return/idle switch
+    this._lastActivity = null;    // previous frame's pomodoro activity
     this._wakeRings = [];    // expanding ripple rings along the boat's path
     this._wakeLast = null;   // last wake spawn { x, y, t }
     this._wakeSpawnT = -9;   // time of the last spawned ring (rate cap)
@@ -2639,6 +2641,15 @@ export class SceneRenderer {
     return u * u * (3 - 2 * u);
   }
 
+  // Ambient voyage cycle key (date + 330 s period); a cycle is muted for the
+  // rest of its window after the boat returned from an interrupted trip or
+  // the pomodoro just went idle, so it cannot snap back out and loop.
+  _ambientBoatKey(t) {
+    const pp = pseudoParts(this.cur.now);
+    const dateKey = `${pp.year}-${String(pp.month).padStart(2, "0")}-${String(pp.day).padStart(2, "0")}`;
+    return `${dateKey}|${Math.floor(t / 330.0)}`;
+  }
+
   // Deterministic boat plan (same desktop cycle: 330 s, 150 s voyage).
   // Picks one of the lake spots so it no longer always fishes in the center.
   _boatPlan(t) {
@@ -2646,6 +2657,7 @@ export class SceneRenderer {
     if (!lakeWeatherOk(cond)) return null;
     const pp = pseudoParts(now);
     const dateKey = `${pp.year}-${String(pp.month).padStart(2, "0")}-${String(pp.day).padStart(2, "0")}`;
+    if (this._ambientMutedKey === `${dateKey}|${Math.floor(t / 330.0)}`) return null;
     const win = cycleWindow("boat_voyage", t, 330.0, 150.0, 0.84, dateKey);
     if (win.p === null) return null;
     const S = this.S, W = this.W, HOR = this.HOR, WB = this.WB;
@@ -2952,13 +2964,19 @@ export class SceneRenderer {
     const lantern = (!sun || sun.elev < 0.16 || hour >= 19 || hour <= 6) ? 1 : 0;
     const activity = pomodoroActivity(pomo, cond);
     const prevPose = this._boatPose;
-    const isAway = (p) => !!p && p.kind !== "moored"
-      && (Math.abs(p.x - homeX) > 4 * S || Math.abs(p.y - homeY) > 3 * S)
-      // An ambient crossing that already left the canvas needs no return.
-      && !(p.kind === "ambient" && (p.x < 0 || p.x > this.W));
-    // Interrupted pomodoro trip (reset, weather turn, end of work): row back
-    // to the dock in a few seconds instead of teleporting.
-    if (activity !== "boat" && !this._returning && isAway(prevPose)) {
+    // Only a pomodoro boat trip can be interrupted and rowed back home.
+    // Ambient voyages handle their own return; treating an ambient away pose
+    // as "interrupted" used to trigger the row-back again right after it
+    // finished, producing an endless back-and-forth loop.
+    const pomoTripAway = (p) => !!p && p.kind === "boat"
+      && (Math.abs(p.x - homeX) > 4 * S || Math.abs(p.y - homeY) > 3 * S);
+    // Going from an active scene activity to idle: keep the boat moored and
+    // mute the ambient voyage for the rest of its current cycle so it does
+    // not suddenly snap out mid-voyage.
+    if (!activity && this._lastActivity) this._ambientMutedKey = this._ambientBoatKey(t);
+    // Interrupted pomodoro trip (reset, weather turn, early end): row back to
+    // the dock in a few seconds instead of teleporting.
+    if (activity !== "boat" && !this._returning && pomoTripAway(prevPose)) {
       const distLogical = Math.hypot(homeX - prevPose.x, homeY - prevPose.y) / Math.max(0.001, S);
       this._returning = {
         x0: prevPose.x, y0: prevPose.y, t0: t,
@@ -2975,6 +2993,9 @@ export class SceneRenderer {
       const u = this._boatEase((t - r.t0) / r.dur);
       if (u >= 1) {
         this._returning = null;
+        // Mute the current ambient cycle once back home: the ambient voyage
+        // resumes fresh on the next cycle instead of snapping back out.
+        this._ambientMutedKey = this._ambientBoatKey(t);
       } else {
         plan = {
           mode: "return", x: r.x0 + (homeX - r.x0) * u,
@@ -3009,6 +3030,7 @@ export class SceneRenderer {
     else if (plan && plan.mode === "return") this._boatPose = { kind: "return", x: bx, y: by, facing };
     else if (plan) this._boatPose = { kind: "ambient", x: bx, y: by, facing };
     else this._boatPose = { kind: "moored", x: bx, y: by, facing };
+    this._lastActivity = activity;
 
     // Pomodoro boat trip fishing extras (rod, bobber, bites, anchoring ring).
     if (plan && plan.mode === "pomodoro" && plan.stage === "fish") {
