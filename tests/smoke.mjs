@@ -283,12 +283,17 @@ test("translations: placeholders, fallback and complete tables", () => {
   assert.equal(esKeys.length, enKeys.length);
 });
 test("sceneCanvasSize: portrait vs landscape/wide", () => {
-  assert.deepEqual(sceneCanvasSize(390 / 844, 844), { width: 240, height: 519, mode: "portrait" });
-  assert.deepEqual(sceneCanvasSize(360 / 640, 640), { width: 240, height: 427, mode: "portrait" });
+  // Portrait renders 1:1 CSS pixels (crisp uniform grid, more detail).
+  assert.deepEqual(sceneCanvasSize(390 / 844, 844), { width: 390, height: 844, mode: "portrait" });
+  assert.deepEqual(sceneCanvasSize(360 / 640, 640), { width: 360, height: 640, mode: "portrait" });
+  assert.deepEqual(sceneCanvasSize(460 / 1000, 1000), { width: 460, height: 1000, mode: "portrait" });
+  // Wide picks an integer CSS upscale factor (2x 720p, 3x 1080p).
   assert.deepEqual(sceneCanvasSize(1280 / 720, 720), { width: 640, height: 360, mode: "wide" });
   assert.deepEqual(sceneCanvasSize(800 / 480, 480), { width: 400, height: 240, mode: "wide" });
-  assert.deepEqual(sceneCanvasSize(1920 / 1080, 1080), { width: 747, height: 420, mode: "wide" });
+  assert.deepEqual(sceneCanvasSize(1920 / 1080, 1080), { width: 640, height: 360, mode: "wide" });
   assert.deepEqual(sceneCanvasSize(1200 / 630, 630), { width: 600, height: 315, mode: "wide" });
+  assert.deepEqual(sceneCanvasSize(844 / 390, 390), { width: 422, height: 195, mode: "wide" });
+  assert.deepEqual(sceneCanvasSize(2560 / 1440, 1440), { width: 640, height: 360, mode: "wide" });
 });
 test("sceneCanvasSize: desktop widget (1:1) and mini (2x canvas)", () => {
   assert.deepEqual(sceneCanvasSize(1, 340, "widget"), { width: 340, height: 340, mode: "widget" });

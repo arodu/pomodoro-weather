@@ -1176,11 +1176,14 @@ function fitRenderer() {
   // window is widened; in the pywebview host the app fills the window).
   const vw = window.innerWidth || (app && app.clientWidth) || 0;
   const vh = window.innerHeight || (app && app.clientHeight) || 0;
-  const width = vw > 0 ? vw : 240, height = vh > 0 ? vh : 520;
-  const layout = layoutModeFor(width, height, desktopHost);
+  const layout = layoutModeFor(vw > 0 ? vw : 240, vh > 0 ? vh : 520, desktopHost);
   applyLayoutClass(layout);
+  // Canvas aspect follows the actual #app box (portrait is capped at 460px in
+  // the browser), so portrait renders 1:1 CSS pixels without any crop.
+  const aw = (app && app.clientWidth) || vw || 240;
+  const ah = (app && app.clientHeight) || vh || 520;
   const sceneMode = layout === "mini" ? "widget" : layout;
-  const size = sceneCanvasSize(width / height, height, sceneMode);
+  const size = sceneCanvasSize(aw / ah, ah, sceneMode);
   if (renderer && renderer.W === size.width && renderer.H === size.height && renderer.mode === size.mode) return;
   renderer = new SceneRenderer(els.canvas, size);
 }

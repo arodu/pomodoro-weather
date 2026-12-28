@@ -233,12 +233,18 @@ export function sceneCanvasSize(aspect, viewHeight = 0, mode = null) {
     return { width, height, mode: "widget" };
   }
   if (m === "wide") {
-    const height = clamp(Math.round((vh || LAND_HEIGHT * 2) / 2), 240, 420);
-    const width = clamp(Math.round(height * a), 280, 1280);
+    // Integer CSS upscale factor (2x on phones/720p, 3x on 1080p, 4x on 1440p+):
+    // every canvas pixel maps to an exact CSS pixel block (crisp uniform grid).
+    const k = Math.min(4, Math.max(2, Math.round((vh || 720) / 360)));
+    const height = clamp(Math.round((vh || 720) / k), 150, 540);
+    const width = clamp(Math.round(height * a), 280, 1400);
     return { width, height, mode: "wide" };
   }
-  const height = clamp(Math.round(VIEW_W / a), 420, 600);
-  return { width: VIEW_W, height, mode: "portrait" };
+  // Portrait renders 1:1 CSS pixels: uniform integer device-pixel blocks and
+  // more internal detail (hi-bit/GBA-like) instead of upscaled chunky pixels.
+  const height = clamp(Math.round(vh || VIEW_H), 240, 1600);
+  const width = clamp(Math.round(height * a), 200, 1400);
+  return { width, height, mode: "portrait" };
 }
 
 export class SceneRenderer {
@@ -249,8 +255,8 @@ export class SceneRenderer {
     if (!width && !height) { width = VIEW_W; height = VIEW_H; }
     else if (!width) width = Math.round((height * VIEW_W) / VIEW_H);
     else if (!height) height = Math.round((width * VIEW_H) / VIEW_W);
-    this.W = clamp(width, 200, 1400);
-    this.H = clamp(height, 200, 700);
+    this.W = clamp(width, 200, 1500);
+    this.H = clamp(height, 150, 1600);
     // Scene mode:
     //  - portrait: phone framing (extra sky + water)
     //  - wide: desktop proportions in a tall 210-logical world, widened, lake
@@ -1468,6 +1474,28 @@ export class SceneRenderer {
     }
     const ramp = [cTop, cMid, cShd, cDep];
 
+    // Continuous cloud-body shading ramp: lit top -> mid -> shadow -> deep.
+    // Crisp sprite silhouettes with smooth 32-bit style volume inside.
+    const CLOUD_N = 64;
+    const cloudLut = new Float32Array((CLOUD_N + 1) * 3);
+    const cStops = [
+      [0.00, cTop],
+      [0.30, mix(cTop, cMid, 0.78)],
+      [0.58, cMid],
+      [0.82, cShd],
+      [1.00, cDep],
+    ];
+    for (let i = 0; i <= CLOUD_N; i++) {
+      const u = i / CLOUD_N;
+      let s = 0;
+      while (s < cStops.length - 2 && u > cStops[s + 1][0]) s++;
+      const [u0, sc0] = cStops[s], [u1, sc1] = cStops[s + 1];
+      const k = smoothstep((u - u0) / Math.max(1e-5, u1 - u0));
+      cloudLut[i * 3] = sc0[0] + (sc1[0] - sc0[0]) * k;
+      cloudLut[i * 3 + 1] = sc0[1] + (sc1[1] - sc0[1]) * k;
+      cloudLut[i * 3 + 2] = sc0[2] + (sc1[2] - sc0[2]) * k;
+    }
+
     // Overcast ceiling: a scalloped deck that descends from the top of the
     // sky as cover grows past 0.70. Flat cel-shaded strata and a crisp dark
     // rim along the wavy lower edge (no dithering, no dotted reveal).
@@ -1502,8 +1530,7 @@ export class SceneRenderer {
       const inst = this.cloudInstances[i], st = this.cloudState[i];
       const opacity = st.vis;
       if (opacity <= 0.03) continue;
-      // Flat translucent steps while forming/vanishing (no dotted dissolve).
-      const alpha = opacity >= 0.97 ? 1 : clamp(Math.round(opacity * 8) / 8, 0.125, 1);
+      const alpha = clamp(opacity, 0, 1);
       const sp = this.cloudSprites[inst.sprite];
       const ww = sp.w, hh = sp.h;
       const x = ((st.pos % (W + ww)) + (W + ww)) % (W + ww) - ww;
@@ -1512,6 +1539,7 @@ export class SceneRenderer {
       const sunDir = sun ? clamp((sunX - cx) / (45 * this.S), -1, 1) : 0;
       const sunBias = sun ? -0.18 * sunDir : 0;
       const nearSun = sun && Math.abs(cx - sunX) < 64 * this.S;
+      const buf = this.buf;
       for (const wrap of [0, W]) {
         const xBase = Math.round(x) - wrap;
         for (let sy = 0; sy < hh; sy++) {
@@ -1524,18 +1552,22 @@ export class SceneRenderer {
             const bx = xBase + sx;
             if (bx < 0 || bx >= W) continue;
             const sh = clamp01(sp.shade[idx] + sunBias * sp.nx[idx]);
-            let tone = sh < 0.30 ? 0 : sh < 0.72 ? 1 : 2;
-            if (deepK > 0.01 && sh > 1 - 0.16 * deepK) tone = 3;
-            let c = ramp[tone];
-            if (nearSun && rimCol && sp.rim[idx] && rimK > 0.02) c = mix(c, rimCol, rimK);
+            const shPos = clamp01(sh * (1 + 0.30 * deepK));
+            const li = Math.round(shPos * CLOUD_N) * 3;
+            let c0 = cloudLut[li], c1 = cloudLut[li + 1], c2 = cloudLut[li + 2];
+            if (nearSun && rimCol && sp.rim[idx] && rimK > 0.02) {
+              c0 += (rimCol[0] - c0) * rimK;
+              c1 += (rimCol[1] - c1) * rimK;
+              c2 += (rimCol[2] - c2) * rimK;
+            }
+            const o = (yy * W + bx) * 3;
             if (alpha >= 1) {
-              this._p(bx, yy, c);
+              buf[o] = c0; buf[o + 1] = c1; buf[o + 2] = c2;
             } else {
-              const o = (yy * W + bx) * 3;
               const inv = 1 - alpha;
-              this.buf[o] = this.buf[o] * inv + c[0] * alpha;
-              this.buf[o + 1] = this.buf[o + 1] * inv + c[1] * alpha;
-              this.buf[o + 2] = this.buf[o + 2] * inv + c[2] * alpha;
+              buf[o] = buf[o] * inv + c0 * alpha;
+              buf[o + 1] = buf[o + 1] * inv + c1 * alpha;
+              buf[o + 2] = buf[o + 2] * inv + c2 * alpha;
             }
           }
         }
@@ -1547,7 +1579,7 @@ export class SceneRenderer {
   // ------------------------------------------------------------------ terrain
   _drawMountains() {
     const { pal, cond, sun, moon } = this.cur;
-    const T = this.terrain, W = this.W, HOR = this.HOR, r0 = T.r0;
+    const T = this.terrain, W = this.W, HOR = this.HOR, S = this.S, r0 = T.r0;
     const lightFromRight = sun ? sun.p >= 0.5 : moon ? moon.q >= 0.5 : false;
     const flatWeather = Math.min(0.75, 0.55 * cond.cloud + 0.35 * cond.rain + 0.40 * cond.fog);
     const cDeep = pal.mtn_shadow, cMid = pal.mtn_mid, cLit = pal.mtn_light;
@@ -1574,13 +1606,55 @@ export class SceneRenderer {
     const hillSnow = snowK > 0.02 ? (1.4 + 2.6 * snowK) * Math.min(1, snowK / 0.12) : 0;
     const snowCol = pal.mtn_snow;
     const hazeCol = mix(cMid, pal.mtn_far, 0.28);
+    // Smooth 32-bit style gradients layered over the crisp cel-shaded shapes:
+    // crest light on ridges, gentle altitude tint and continuous depth shading.
+    const crestCol = mix(cLit, pal.mtn_rim, 0.42);
+    const farBaseCol = pal.sky_hor;
+    const hTopFront = hLight;
+    const hTopBack = mix(hb, hLight, 0.45);
+    const hDeepFront = mix(hf, cDeep, 0.50);
+    const hDeepBack = mix(hb, cDeep, 0.50);
+    const buf = this.buf;
     for (let y = r0; y < HOR; y++) {
       const ry = y - r0;
+      const rowO = y * W * 3;
       for (let x = 0; x < W; x++) {
         const idx = ry * W + x;
         const tone = tones[idx];
         if (!tone) continue;
         let c0 = LUT[tone * 3], c1 = LUT[tone * 3 + 1], c2 = LUT[tone * 3 + 2];
+        if (T.midMask[idx]) {
+          const isVeg = tone >= 6;
+          const altN = clamp((HOR - y) / (58 * S), 0, 1);
+          const toneMix = (altN - 0.50) * 0.22;
+          if (!isVeg) {
+            const crest = 1 - smoothstep(clamp01(T.dyM[idx] / 2.4));
+            const kc = crest * 0.40;
+            c0 += (crestCol[0] - c0) * kc; c1 += (crestCol[1] - c1) * kc; c2 += (crestCol[2] - c2) * kc;
+          }
+          if (toneMix > 0) {
+            const k = toneMix;
+            c0 += (cLit[0] - c0) * k; c1 += (cLit[1] - c1) * k; c2 += (cLit[2] - c2) * k;
+          } else if (toneMix < 0) {
+            const k = -toneMix;
+            c0 += (cDeep[0] - c0) * k; c1 += (cDeep[1] - c1) * k; c2 += (cDeep[2] - c2) * k;
+          }
+        } else if (T.hfMask[idx] || T.hbMask[idx]) {
+          const isFront = !!T.hfMask[idx];
+          const hdy = isFront ? T.dyF[idx] : T.dyB[idx];
+          const topK = (1 - smoothstep(clamp01(hdy / 4.2))) * 0.34;
+          const deepK2 = smoothstep(clamp01((hdy - 2.0) / 11.0)) * 0.30;
+          const hTopC = isFront ? hTopFront : hTopBack;
+          const hDeepC = isFront ? hDeepFront : hDeepBack;
+          c0 += (hTopC[0] - c0) * topK; c1 += (hTopC[1] - c1) * topK; c2 += (hTopC[2] - c2) * topK;
+          c0 += (hDeepC[0] - c0) * deepK2; c1 += (hDeepC[1] - c1) * deepK2; c2 += (hDeepC[2] - c2) * deepK2;
+        } else {
+          // Far range: smooth atmospheric fade toward the horizon.
+          const baseK = (1 - smoothstep(clamp01(((HOR - y) / S) / 26))) * 0.30;
+          c0 += (farBaseCol[0] - c0) * baseK;
+          c1 += (farBaseCol[1] - c1) * baseK;
+          c2 += (farBaseCol[2] - c2) * baseK;
+        }
         if (snowOn) {
           if (T.midMask[idx] && T.dyM[idx] < T.snowDepth[x] * snowF) {
             c0 = snowCol[0]; c1 = snowCol[1]; c2 = snowCol[2];
@@ -1597,8 +1671,8 @@ export class SceneRenderer {
           c1 = c1 * invH + hazeCol[1] * hk;
           c2 = c2 * invH + hazeCol[2] * hk;
         }
-        const o = (y * W + x) * 3;
-        this.buf[o] = c0; this.buf[o + 1] = c1; this.buf[o + 2] = c2;
+        const o = rowO + x * 3;
+        buf[o] = c0; buf[o + 1] = c1; buf[o + 2] = c2;
       }
     }
   }
@@ -1902,137 +1976,374 @@ export class SceneRenderer {
       }
     }
 
-    // 5. High-definition 3D cabin sitting at y = HOR - 1
+    // 5. Detailed 32-bit style cabin sitting at y = HOR - 1
     const yb = HOR - 1;
     const amb = this.cur.amb;
     const snowF = Math.max(cond.snow, amb ? amb.snowAccum * 0.85 : 0);
+    const hasSnow = snowF > 0.35;
     const sunOnRight = !!(sun && sun.p > 0.58);
     const gableCol = sunOnRight ? pal.house_side : pal.house_lit;
-    const sideCol = sunOnRight ? mul(pal.house_lit, 0.93) : pal.house_side;
-    const eaveShd = mul(gableCol, 0.66);
-    const sideShd = mul(sideCol, 0.70);
-    const roofC = pal.house_roof;
-    const roofHi = pal.house_roof_hi;
-    const roofDk = mul(roofC, 0.68);
+    const sideCol = sunOnRight ? mul(pal.house_lit, 0.94) : pal.house_side;
     const trimC = pal.house_trim;
+    const roofC = pal.house_roof, roofHi = pal.house_roof_hi;
+    const roofShd = mul(roofC, 0.80);
+    const roofDk = mul(roofC, 0.58);
+    const trimHi = lin2(trimC, 0.68, pal.sky_hor, 0.32);
+    const trimDk = mul(trimC, 0.68);
+    const gableShd = mul(gableCol, 0.84);
+    const gableDk = mul(gableCol, 0.72);
+    const sideShd = mul(sideCol, 0.84);
+    const sideDk = mul(sideCol, 0.70);
+    const shutterC = lin2(pal.house_roof, 0.48, pal.tree_mid, 0.52);
+    const shutterHi = lin2(shutterC, 0.62, pal.sky_hor, 0.38);
+    const shutterDk = mul(shutterC, 0.70);
+    const stoneA = lin2(trimC, 0.66, pal.mtn_mid, 0.34);
+    const stoneB = mul(stoneA, 0.80);
+    const stoneHi = lin2(stoneA, 0.62, pal.sky_hor, 0.38);
+    const brick = lin2(trimC, 0.58, pal.house_lit, 0.42);
+    const brickHi = lin2(brick, 0.68, pal.sky_hor, 0.32);
+    const brickDk = mul(brick, 0.72);
+    const doorC = lin2(trimC, 0.62, pal.dock_top, 0.38);
+    const doorHi = lin2(doorC, 0.66, pal.sky_hor, 0.34);
+    const doorDk = mul(doorC, 0.70);
+    const litWindows = nightW > 0.22 || cond.rain > 0.25 || cond.cloud > 0.78 || (sun && sun.elev < 0.22);
+    const wPane = litWindows ? pal.house_window_lit : pal.house_window_dark;
+    const wPaneHi = litWindows
+      ? lin2(pal.house_window_lit, 0.70, pal.sun_core, 0.30)
+      : lin2(pal.house_window_dark, 0.70, pal.sky_low, 0.30);
+    const wFrame = litWindows
+      ? lin2(pal.house_window_lit, 0.42, trimC, 0.58)
+      : lin2(trimC, 0.82, pal.band, 0.18);
+    const wFrameHi = lin2(wFrame, 0.60, pal.sky_hor, 0.40);
+    const snowC = pal.mtn_snow;
+    const snowShd = lin2(pal.mtn_snow, 0.70, pal.sky_low, 0.30);
 
-    const gx0 = X(132), gx1 = X(142);
+    const gx0 = X(131), gx1 = X(143);
     const gcx = (gx0 + gx1) >> 1;
     const sx0 = gx1 + 1, sx1 = X(157);
-    const wallH = Math.max(6, px(8));
-    const gableH = Math.max(5, px(6.2));
+    const wallH = Math.max(7, px(9.0));
+    const gableH = Math.max(6, px(7.0));
     const wallTop = yb - wallH;
     const peakY = wallTop - gableH;
+    const ovX = Math.max(1, px(1.3));
+    const ovY = Math.max(1, px(0.9));
+    const roofRows = gableH + ovY;
+    const roofLen = Math.max(2, sx1 - gx1);
+    const sideTop = wallTop + ovY;
+    const halfSpan = Math.max(2, Math.floor((gx1 - gx0) / 2));
+    const foundH = Math.max(2, px(1.15));
+    const trimW = Math.max(1, px(0.7));
+    const plankH = Math.max(2, px(1.40));
+    const buf = this.buf;
 
-    // Chimney with cap
-    const chx0 = X(150), chx1 = X(152.2);
-    const chy0 = peakY - Math.max(2, px(3.5));
-    this._rect(chx0, chy0, chx1, wallTop, trimC);
-    this._rect(chx0, chy0, chx1 - 1, chy0, roofHi);
-    this.cabinSmoke = { x: X(151), y: chy0 };
-
-    // Left gable facade (clean blocks + thin plank lines)
-    this._rect(gx0, wallTop, gx1, yb, gableCol);
-    const plankCol = mul(gableCol, 0.91);
-    for (let py = wallTop + Math.max(2, px(2.2)); py < yb; py += Math.max(2, px(2.5))) {
-      this._rect(gx0, py, gx1, py, plankCol);
+    // --- Walls: clapboard siding + subtle vertical shade ---
+    for (let y = peakY; y <= yb; y++) {
+      let left, right, base0, base1, base2;
+      if (y < wallTop) {
+        const t = (y - peakY) / Math.max(1, wallTop - peakY);
+        const hw = Math.round(((gx1 - gx0) * 0.5) * t);
+        left = gcx - hw; right = gcx + hw;
+        base0 = gableCol[0]; base1 = gableCol[1]; base2 = gableCol[2];
+      } else {
+        left = gx0; right = gx1;
+        const tg = clamp01((y - wallTop) / Math.max(1, wallH));
+        const k = 0.17 * tg;
+        base0 = gableCol[0] * (1 - k) + gableShd[0] * k;
+        base1 = gableCol[1] * (1 - k) + gableShd[1] * k;
+        base2 = gableCol[2] * (1 - k) + gableShd[2] * k;
+      }
+      const plankLine = y > peakY && ((y - peakY) % plankH === 0);
+      for (let x = Math.max(0, left); x <= Math.min(W - 1, right); x++) {
+        let c0 = base0, c1 = base1, c2 = base2;
+        if (plankLine) { c0 *= 0.87; c1 *= 0.87; c2 *= 0.87; }
+        if (x === left || x === right) { c0 *= 0.90; c1 *= 0.90; c2 *= 0.90; }
+        const o = (y * W + x) * 3;
+        buf[o] = c0; buf[o + 1] = c1; buf[o + 2] = c2;
+      }
     }
-    const halfSpan = Math.max(1, Math.floor((gx1 - gx0) / 2));
-    for (let dy = 0; dy <= gableH; dy++) {
-      const yy = peakY + dy;
-      const hw = Math.round(halfSpan * (dy / Math.max(1, gableH)));
-      this._rect(gcx - hw, yy, gcx + hw, yy, gableCol);
-      this._p(gcx - hw, yy, eaveShd);
-      this._p(gcx + hw, yy, eaveShd);
+    for (let y = wallTop; y <= yb; y++) {
+      const tg = clamp01((y - wallTop) / Math.max(1, wallH));
+      const k = 0.17 * tg;
+      const b0 = sideCol[0] * (1 - k) + sideShd[0] * k;
+      const b1 = sideCol[1] * (1 - k) + sideShd[1] * k;
+      const b2 = sideCol[2] * (1 - k) + sideShd[2] * k;
+      const plankLine = (y - wallTop) % plankH === 0;
+      for (let x = Math.max(0, sx0); x <= Math.min(W - 1, sx1); x++) {
+        let c0 = b0, c1 = b1, c2 = b2;
+        if (plankLine) { c0 *= 0.86; c1 *= 0.86; c2 *= 0.86; }
+        const o = (y * W + x) * 3;
+        buf[o] = c0; buf[o + 1] = c1; buf[o + 2] = c2;
+      }
     }
-
-    // Right side wall + continuous shadow under the eave + stone foundation
-    const sideTop = wallTop + Math.max(1, px(1));
-    this._rect(sx0, sideTop, sx1, yb, sideCol);
-    this._rect(sx0, sideTop, sx1, sideTop + Math.max(0, px(0.8)), sideShd);
-    this._rect(gx0 - 1, yb, sx1 + 1, yb, trimC);
-
-    // Side roof slope with clean shingle rows
-    const roofLen = sx1 - gx1 + Math.max(1, px(1));
-    for (let dy = 0; dy <= gableH + Math.max(1, px(1)); dy++) {
-      const yy = peakY + dy;
-      const fracR = dy / Math.max(1, gableH + Math.max(1, px(1)));
-      const rxStart = gcx + Math.round(halfSpan * fracR);
-      const rxEnd = rxStart + roofLen;
-      for (let xx = rxStart; xx <= rxEnd; xx++) {
+    // Under-eave shadow on the side wall
+    const eaveSh = Math.max(1, px(0.85));
+    for (let k = 0; k < eaveSh; k++) {
+      const yy = sideTop + k;
+      if (yy > yb) break;
+      const col = k === 0 ? sideDk : sideShd;
+      for (let x = sx0; x <= sx1; x++) this._p(x, yy, col);
+    }
+    // Corner boards
+    for (let y = wallTop; y <= yb; y++) {
+      for (let k = 0; k < trimW; k++) {
+        this._p(gx0 + k, y, k === trimW - 1 ? trimHi : trimC);
+        this._p(gx1 - k, y, k === trimW - 1 ? trimHi : trimC);
+        this._p(sx1 - k, y, k === 0 ? trimDk : trimC);
+      }
+    }
+    // Stone foundation plinth across both walls
+    const blockW = Math.max(2, px(1.25));
+    for (let x = gx0; x <= sx1; x++) {
+      const bidx = Math.floor((x - gx0) / blockW);
+      for (let k = 0; k < foundH; k++) {
+        const yy = yb - foundH + 1 + k;
         let col;
-        if (dy <= Math.max(0, px(0.6))) col = snowF > 0.35 ? pal.mtn_snow : roofHi;
-        else if (yy >= sideTop) col = roofDk;
-        else {
-          const shingleRow = dy % Math.max(2, px(2.0)) === 0;
-          const shingleCol = (xx + dy) % Math.max(3, px(3.0)) === 0;
-          col = (shingleRow && shingleCol) ? roofHi : roofC;
-          if (snowF > 0.35 && dy <= gableH / 2) col = mul(pal.mtn_snow, 0.95);
-        }
-        this._p(xx, yy, col);
+        if (k === 0) col = stoneHi;
+        else if (k === foundH - 1) col = trimDk;
+        else if (x % blockW === 0) col = trimDk;
+        else col = (bidx & 1) ? stoneA : stoneB;
+        this._p(x, yy, col);
       }
     }
 
-    // Clean front gable eave
-    const overhang = Math.max(1, px(1.5));
-    for (let dy = 0; dy <= gableH + overhang; dy++) {
-      const yy = peakY - 1 + dy;
-      const hw = Math.round((halfSpan + overhang) * (dy / Math.max(1, gableH + overhang)));
-      const topC = snowF > 0.35 ? pal.mtn_snow : roofHi;
-      this._p(gcx - hw, yy, topC);
-      this._p(gcx - hw, yy + 1, roofDk);
-      if (hw <= halfSpan + 1) this._p(gcx + hw, yy, dy < 3 ? roofHi : roofC);
+    // --- Window helper: frame, 2x2 panes, glints, louvered shutters, sill ---
+    const fw = Math.max(1, Math.round(0.55 * S));
+    const drawWindow = (cx, y0, y1, hw, shutW) => {
+      if (y1 - y0 < 3) return;
+      const L = cx - hw - fw, R = cx + hw + fw;
+      this._rect(L, y0, R, y1, wFrame);
+      this._rect(L + fw, y0 + fw, R - fw, y1 - fw, wPane);
+      // Center mullions (2 px wide when there is room)
+      const mullW = (R - L >= 9) ? 2 : 1;
+      this._rect(cx, y0 + fw, cx + mullW - 1, y1 - fw, wFrame);
+      const midY = (y0 + y1) >> 1;
+      this._rect(L + fw, midY, R - fw, midY + (y1 - y0 >= 8 ? 1 : 0), wFrame);
+      // Frame highlight / underside
+      for (let x = L; x <= R; x++) {
+        this._p(x, y0, wFrameHi);
+        this._p(x, y1, trimDk);
+      }
+      for (let y = y0; y <= y1; y++) this._p(L, y, wFrameHi);
+      for (let y = y0; y <= y1; y++) this._p(R, y, trimC);
+      // Glass glints (top-left pane)
+      this._p(L + fw + 1, y0 + fw + 1, wPaneHi);
+      if (y1 - y0 >= 7) this._p(L + fw + 2, y0 + fw + 1, wPaneHi);
+      if (y1 - y0 >= 9) this._p(L + fw + 1, y0 + fw + 2, wPaneHi);
+      // Louvered shutters
+      if (shutW > 0) {
+        for (const side of [-1, 1]) {
+          const sL = side < 0 ? L - shutW : R + 1;
+          const sR = side < 0 ? L - 1 : R + shutW;
+          this._rect(sL, y0, sR, y1, shutterC);
+          for (let y = y0; y <= y1; y++) {
+            if ((y - y0) % 2 === 0) for (let x = sL; x <= sR; x++) this._p(x, y, shutterDk);
+            this._p(side < 0 ? sR : sL, y, shutterHi);
+            this._p(side < 0 ? sL : sR, y, trimDk);
+          }
+          const hx = sL + (shutW >> 1);
+          this._p(hx, y0 + 1, trimHi);
+          if (y1 - y0 >= 6) this._p(hx, y1 - 1, trimHi);
+        }
+      }
+      // Sill ledge
+      this._rect(L - 1, y1 + 1, R + 1, y1 + 1, trimHi);
+      this._rect(L - 1, y1 + 2, R + 1, y1 + 2, trimDk);
+    };
+
+    // Attic window under the gable peak
+    const aw = Math.max(1, Math.round(0.75 * S));
+    const ay0 = peakY + Math.round(gableH * 0.30);
+    const ay1 = ay0 + Math.max(2, Math.round(1.7 * S));
+    this._rect(gcx - aw - 1, ay0, gcx + aw + 1, ay1, wFrame);
+    this._rect(gcx - aw, ay0 + 1, gcx + aw, ay1 - 1, wPane);
+    this._rect(gcx, ay0 + 1, gcx, ay1 - 1, wFrame);
+    this._p(gcx - aw + 1, ay0 + 2, wPaneHi);
+    this._p(gcx - aw - 1, ay0, wFrameHi);
+    this._p(gcx + aw + 1, ay0, wFrameHi);
+
+    // Main front gable window
+    const frontHw = Math.max(2, Math.round(1.55 * S));
+    const frontShut = Math.max(2, Math.round(0.9 * S));
+    const fy0 = wallTop + Math.max(2, Math.round(2.55 * S));
+    const fy1 = yb - foundH - Math.max(2, Math.round(1.9 * S));
+    drawWindow(gcx, fy0, fy1, frontHw, frontShut);
+
+    // Side door with frame, panels and knob
+    const dw = Math.max(4, Math.round(2.7 * S));
+    const dh = Math.max(6, Math.round(5.8 * S));
+    const dx0 = sx0 + Math.max(1, Math.round(0.9 * S));
+    const dx1 = Math.min(sx1 - trimW - 2, dx0 + dw - 1);
+    const doorBot = yb - foundH;
+    const doorTop = Math.max(sideTop + Math.max(2, Math.round(1.2 * S)), doorBot - dh + 1);
+    this._rect(dx0 - 1, doorTop - 1, dx1 + 1, doorBot, trimC);
+    for (let y = doorTop - 1; y <= doorBot; y++) this._p(dx0 - 1, y, trimHi);
+    this._rect(dx0, doorTop, dx1, doorBot, doorC);
+    // Panel insets
+    const pm = Math.max(1, Math.round(0.5 * S));
+    if (dx1 - dx0 >= 3) {
+      const pyMid = (doorTop + doorBot) >> 1;
+      this._rect(dx0 + pm, doorTop + pm, dx1 - pm, pyMid - 1, doorDk);
+      this._rect(dx0 + pm + 1, doorTop + pm + 1, dx1 - pm - 1, pyMid - 2, doorC);
+      this._rect(dx0 + pm, pyMid + 1, dx1 - pm, doorBot - pm, doorDk);
+      this._rect(dx0 + pm + 1, pyMid + 2, dx1 - pm - 1, doorBot - pm - 1, doorC);
+    }
+    this._p(dx1 - 1, (doorTop + doorBot) >> 1, pal.sun_core);
+    this._p(dx1 - 1, ((doorTop + doorBot) >> 1) + 1, trimDk);
+    // Stone step at the door
+    this._rect(dx0 - 1, yb - Math.max(1, foundH >> 1), dx1 + 1, yb, stoneHi);
+    this._rect(dx0 - 1, yb, dx1 + 1, yb, stoneA);
+
+    // Side window right of the door
+    const sideWinL = dx1 + Math.max(2, Math.round(1.1 * S));
+    const sideWinR = sx1 - trimW - Math.max(1, Math.round(0.5 * S));
+    if (sideWinR - sideWinL >= 6) {
+      const scx = (sideWinL + sideWinR) >> 1;
+      const sHw = Math.max(1, Math.round(1.0 * S));
+      const sShut = Math.max(2, Math.round(0.7 * S));
+      const sy0 = wallTop + Math.max(2, Math.round(2.3 * S));
+      const sy1 = yb - foundH - Math.max(2, Math.round(1.5 * S));
+      drawWindow(scx, sy0, sy1, sHw, sShut);
     }
 
-    // Windows with thin 1 px mullions and door
-    const litWindows = nightW > 0.22 || cond.rain > 0.25 || cond.cloud > 0.78 || (sun && sun.elev < 0.22);
-    const wPane = litWindows ? pal.house_window_lit : pal.house_window_dark;
-    const wFrame = litWindows ? lin2(pal.house_window_lit, 0.52, trimC, 0.48) : mul(gableCol, 0.68);
+    // --- Roof: shingled side slope with smooth ridge-to-eave gradient ---
+    const shingleH = Math.max(2, px(1.15));
+    const shingleW = Math.max(4, px(1.85));
+    const snowRows = hasSnow ? Math.max(2, Math.round(roofRows * (0.22 + 0.25 * snowF))) : 0;
+    for (let dy = 0; dy <= roofRows; dy++) {
+      const yy = peakY + dy;
+      if (yy < 0 || yy >= HOR) continue;
+      const frac = dy / Math.max(1, roofRows);
+      const front = gcx + Math.round(((gx1 - gcx) + ovX) * frac);
+      const xEnd = Math.min(W - 1, front + roofLen);
+      const course = Math.floor(dy / shingleH);
+      const inRow = dy % shingleH;
+      const rowK = smoothstep(clamp01(frac));
+      const eaveK = clamp01((frac - 0.70) / 0.30);
+      for (let xx = Math.max(0, front); xx <= xEnd; xx++) {
+        let c0, c1, c2;
+        if (hasSnow && dy <= snowRows) {
+          const sk = dy >= snowRows - 1 ? 1 : 0;
+          c0 = sk ? snowShd[0] : snowC[0];
+          c1 = sk ? snowShd[1] : snowC[1];
+          c2 = sk ? snowShd[2] : snowC[2];
+        } else {
+          const k = rowK * 0.88;
+          c0 = roofHi[0] + (roofC[0] - roofHi[0]) * k;
+          c1 = roofHi[1] + (roofC[1] - roofHi[1]) * k;
+          c2 = roofHi[2] + (roofC[2] - roofHi[2]) * k;
+          if (eaveK > 0) {
+            c0 += (roofShd[0] - c0) * eaveK * 0.7;
+            c1 += (roofShd[1] - c1) * eaveK * 0.7;
+            c2 += (roofShd[2] - c2) * eaveK * 0.7;
+          }
+          // Shingle courses: dark lower seam + staggered tab cuts
+          if (inRow === shingleH - 1) {
+            c0 = roofDk[0]; c1 = roofDk[1]; c2 = roofDk[2];
+          } else if (inRow === 0 && course > 0) {
+            c0 = c0 * 0.84 + roofHi[0] * 0.16;
+            c1 = c1 * 0.84 + roofHi[1] * 0.16;
+            c2 = c2 * 0.84 + roofHi[2] * 0.16;
+          }
+          const shift = (course & 1) ? Math.floor(shingleW / 2) : 0;
+          const dxm = ((xx - front + shift) % shingleW + shingleW) % shingleW;
+          if (inRow >= shingleH - 2 && dxm === 0) {
+            c0 = roofDk[0]; c1 = roofDk[1]; c2 = roofDk[2];
+          }
+        }
+        const o = (yy * W + xx) * 3;
+        buf[o] = c0; buf[o + 1] = c1; buf[o + 2] = c2;
+      }
+    }
+    // Roof ridge cap (top of the side slope)
+    for (let xx = gcx; xx <= Math.min(W - 1, gcx + roofLen); xx++) {
+      this._p(xx, peakY, hasSnow ? snowC : roofHi);
+      if (peakY + 1 < HOR) this._p(xx, peakY + 1, hasSnow ? snowShd : roofC);
+    }
 
-    // Small attic window
-    const aw = Math.max(1, px(0.8));
-    const ay0 = peakY + Math.max(2, px(2.8));
-    this._rect(gcx - aw, ay0, gcx + aw, ay0 + Math.max(1, px(1.3)), wPane);
+    // Chimney on the right roof slope (brick courses + cap slab)
+    const chx0 = X(150), chx1 = X(153);
+    const chyTop = peakY - Math.max(2, px(2.6));
+    const chyBase = peakY + Math.round(roofRows * 0.62);
+    const capOv = Math.max(1, Math.round(0.5 * S));
+    this._rect(chx0, chyTop, chx1, chyBase, brick);
+    const brickH = Math.max(2, px(0.95));
+    for (let y = chyTop; y <= chyBase; y++) {
+      const rowB = Math.floor((y - chyTop) / brickH);
+      const inB = (y - chyTop) % brickH;
+      for (let x = chx0; x <= chx1; x++) {
+        let col = brick;
+        if (inB === brickH - 1) col = brickDk;
+        else if (x === chx0) col = brickHi;
+        else if (x === chx1) col = brickDk;
+        else {
+          const joint = Math.max(2, px(1.0));
+          const off = (rowB & 1) ? Math.floor(joint / 2) : 0;
+          if (((x - chx0 + off) % joint) === 0) col = brickDk;
+        }
+        this._p(x, y, col);
+      }
+    }
+    // Cap slab
+    this._rect(chx0 - capOv, chyTop - 1, chx1 + capOv, chyTop, hasSnow ? snowC : stoneA);
+    for (let x = chx0 - capOv; x <= chx1 + capOv; x++) {
+      this._p(x, chyTop - 2, hasSnow ? snowC : stoneHi);
+      this._p(x, chyTop, brickDk);
+    }
+    this._rect(chx0 + capOv, chyTop - 2, chx1 - capOv, chyTop - 2, pal.band);
+    this.cabinSmoke = { x: Math.round((chx0 + chx1) / 2), y: chyTop - 2 };
 
-    // Main facade window with mullions
-    const fwHw = Math.max(2, px(2.2));
-    const fy0 = wallTop + Math.max(2, px(1.8));
-    const fy1 = yb - Math.max(2, px(2.2));
-    this._rect(gcx - fwHw, fy0, gcx + fwHw, fy1, wPane);
-    this._rect(gcx, fy0, gcx, fy1, wFrame);
-    const fMidY = (fy0 + fy1) >> 1;
-    this._rect(gcx - fwHw, fMidY, gcx + fwHw, fMidY, wFrame);
-
-    // Side door + two side windows with mullions
-    const dx0 = sx0 + Math.max(1, px(1.6));
-    const dx1 = dx0 + Math.max(1, px(1.6));
-    this._rect(dx0, yb - Math.max(4, px(4.5)), dx1, yb - 1, mul(trimC, 0.82));
-    const swY0 = sideTop + Math.max(2, px(1.8));
-    const swY1 = yb - Math.max(2, px(2.0));
-    const swW = Math.max(2, px(2.8));
-    for (const wx0 of [dx1 + Math.max(2, px(2.0)), dx1 + Math.max(5, px(6.5))]) {
-      const wx1 = Math.min(sx1 - 1, wx0 + swW);
-      if (wx1 > wx0) {
-        this._rect(wx0, swY0, wx1, swY1, wPane);
-        const mxw = (wx0 + wx1) >> 1;
-        const myw = (swY0 + swY1) >> 1;
-        this._rect(mxw, swY0, mxw, swY1, wFrame);
-        this._rect(wx0, myw, wx1, myw, wFrame);
+    // Roof front edges: thick bargeboards along both gable slopes
+    const roofEdgeTh = Math.max(2, Math.round(1.25 * S));
+    for (let dy = 0; dy <= roofRows; dy++) {
+      const yy = peakY + dy;
+      if (yy < 0 || yy >= HOR) continue;
+      const frac = dy / Math.max(1, roofRows);
+      const leftEdge = gcx - Math.round(((gcx - gx0) + ovX) * frac);
+      const rightEdge = gcx + Math.round(((gx1 - gcx) + ovX) * frac);
+      for (let k = 0; k < roofEdgeTh; k++) {
+        const lx = leftEdge - k;
+        if (lx >= 0 && lx < W) {
+          let col;
+          if (k === 0) col = (hasSnow && dy <= snowRows) ? snowC : roofHi;
+          else if (k === roofEdgeTh - 1) col = trimDk;
+          else col = trimC;
+          this._p(lx, yy, col);
+        }
+        const rx = rightEdge + k;
+        if (rx >= 0 && rx < W) {
+          let col;
+          if (k === 0) col = (hasSnow && dy <= snowRows) ? snowC : roofHi;
+          else if (k === roofEdgeTh - 1) col = trimDk;
+          else col = trimC;
+          this._p(rx, yy, col);
+        }
+      }
+    }
+    // Apex finial + snow crest highlight
+    this._p(gcx, peakY - 1, hasSnow ? snowC : roofHi);
+    if (hasSnow) {
+      // Snow along the lee side of the gable roof edge
+      for (let dy = 0; dy <= snowRows; dy++) {
+        const yy = peakY + dy;
+        const frac = dy / Math.max(1, roofRows);
+        const rightEdge = gcx + Math.round(((gx1 - gcx) + ovX) * frac);
+        if (yy >= 0 && yy < HOR && rightEdge < W) this._p(rightEdge + roofEdgeTh, yy, snowShd);
       }
     }
 
     // Christmas garland on the eaves (24/25/31 Dec and 1 Jan)
     if (amb && amb.garland) {
       const cols = [pal.house_window_lit, [240, 108, 96], pal.house_window_lit, [120, 210, 140]];
+      const eaveLx = gx0 - ovX, eaveRx = gx1 + ovX, eaveY = wallTop + ovY;
       const pts = [
-        [gcx - halfSpan, peakY + gableH],
-        [gcx - Math.round(halfSpan / 2), peakY + Math.round(gableH / 2)],
+        [eaveLx, eaveY],
+        [Math.round((eaveLx + gcx) / 2), Math.round((eaveY + peakY) / 2)],
         [gcx, peakY],
-        [gcx + Math.round(halfSpan / 2), peakY + Math.round(gableH / 2)],
-        [gcx + halfSpan, peakY + gableH],
+        [Math.round((eaveRx + gcx) / 2), Math.round((eaveY + peakY) / 2)],
+        [eaveRx, eaveY],
       ];
       for (let i = 0; i < 4; i++) {
-        pts.push([sx0 + Math.round((sx1 - sx0) * (i + 0.5) / 4), sideTop - 1]);
+        pts.push([sx0 + Math.round((sx1 - sx0) * (i + 0.5) / 4), sideTop]);
       }
       for (let i = 0; i < pts.length; i++) {
         const tw = 0.68 + 0.32 * Math.pow(Math.sin(t * 2.1 + i * 1.1), 2);
@@ -2679,11 +2990,11 @@ export class SceneRenderer {
     const S = this.S, HOR = this.HOR;
     const X = (v) => Math.round(this.tx(v));
     const yb = HOR - 1;
-    const wallH = Math.max(6, Math.round(8 * S));
+    const wallH = Math.max(7, this.px(9.0));
     const wallTop = yb - wallH;
     const col = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
     const legCol = lin2(pal.band, 0.74, pal.tree_mid, 0.26);
-    const cx = X(133.7);
+    const cx = X(131.8);
     this._drawPerson(cx, HOR, col, false);
     const legH = Math.max(1, Math.round(1.4 * S));
     const hw = Math.max(0, Math.round(0.6 * S));
@@ -2698,11 +3009,11 @@ export class SceneRenderer {
       this._p(rimX, HOR - 1 - torsoH + k, rimC);
       this._p(rimX, HOR - 1 - torsoH - headH + k, rimC);
     }
-    // Hanging fishing net on the wall right of the front window.
+    // Hanging fishing net on the wall right of the front window shutters.
     const netC = lin2(pal.house_trim, 0.66, pal.sky_low, 0.34);
-    const nx0 = X(140.0), nx1 = X(141.7);
-    const ny0 = wallTop + Math.max(1, Math.round(1.0 * S));
-    const ny1 = yb - Math.max(1, Math.round(1.4 * S));
+    const nx0 = X(140.9), nx1 = X(142.4);
+    const ny0 = wallTop + Math.max(1, Math.round(1.1 * S));
+    const ny1 = yb - Math.max(1, Math.round(1.5 * S));
     for (let yy = ny0; yy <= ny1; yy++) {
       for (let xx = nx0; xx <= nx1; xx++) {
         if (xx < 0 || xx >= this.W || yy < 0 || yy >= this.H) continue;
@@ -2712,9 +3023,9 @@ export class SceneRenderer {
         }
       }
     }
-    // Lantern hanging from the eave next to the figure (warm glow).
-    const lx = X(132.8);
-    const ly = wallTop + Math.max(1, Math.round(1.5 * S));
+    // Lantern hanging from the eave above the figure (warm glow).
+    const lx = X(131.8);
+    const ly = wallTop + Math.max(1, Math.round(1.3 * S));
     this._line(lx, wallTop, lx, ly - 1, pal.house_trim);
     this._drawLampGlow(lx, ly, pal.house_window_lit);
   }
@@ -3195,15 +3506,21 @@ export class SceneRenderer {
     const S = this.S, W = this.W, H = this.H, HOR = this.HOR, WB = this.WB, T = this.terrain;
     const bandC = pal.band;
 
-    // 1. Left coastal promontory in 2 clean tones + stone/moss flecks
+    // 1. Left coastal promontory: smooth shaded silhouette + stone/moss flecks
     const promLit = lin2(bandC, 0.55, pal.mtn_shadow, 0.45);
     const promMid = lin2(bandC, 0.76, pal.mtn_shadow, 0.24);
     const promXMax = Math.min(W, Math.round(52 * S));
+    const buf = this.buf;
     for (let x = 0; x < promXMax; x++) {
       const pt = T.promTop[x];
       const ft = T.fgTop[x];
+      const span = Math.max(1, ft - pt);
       for (let y = pt; y < ft; y++) {
-        this._p(x, y, (y - pt) / S < 4.5 ? promLit : promMid);
+        const k = smoothstep(clamp01((y - pt) / span));
+        const o = (y * W + x) * 3;
+        buf[o] = promLit[0] + (promMid[0] - promLit[0]) * k;
+        buf[o + 1] = promLit[1] + (promMid[1] - promLit[1]) * k;
+        buf[o + 2] = promLit[2] + (promMid[2] - promLit[2]) * k;
       }
     }
     for (const [rxR, dyR] of [[8, 2.2], [15, 3.5], [22, 2.0], [29, 3.0], [12, 5.5], [20, 6.0]]) {
@@ -3213,12 +3530,17 @@ export class SceneRenderer {
       if (pyM < T.fgTop[pxM]) this._rect(pxM, pyM, pxM + Math.max(1, Math.round(1.2 * S)), pyM, bandC);
     }
 
-    // 2. Bank in a clean dark silhouette blending into the lower band
-    const bo = [bandC[0], bandC[1], bandC[2]];
+    // 2. Bank: clean dark silhouette with a smooth gradient into deeper navy
+    const bankDeep = mul(bandC, 0.72);
     for (let x = 0; x < W; x++) {
-      let o = (T.fgTop[x] * W + x) * 3;
-      for (let y = T.fgTop[x]; y < H; y++, o += W * 3) {
-        this.buf[o] = bo[0]; this.buf[o + 1] = bo[1]; this.buf[o + 2] = bo[2];
+      const top = T.fgTop[x];
+      const span = Math.max(1, H - top);
+      let o = (top * W + x) * 3;
+      for (let y = top; y < H; y++, o += W * 3) {
+        const k = smoothstep(clamp01((y - top) / span));
+        buf[o] = bandC[0] + (bankDeep[0] - bandC[0]) * k;
+        buf[o + 1] = bandC[1] + (bankDeep[1] - bandC[1]) * k;
+        buf[o + 2] = bandC[2] + (bankDeep[2] - bandC[2]) * k;
       }
     }
 
