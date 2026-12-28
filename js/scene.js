@@ -1,11 +1,12 @@
 // Responsive hi-bit scene engine for the PWA: portrait 240xH (phone) or
 // landscape Wx360 (car / desktop screens) built like the desktop widget.
 // Ports the desktop scene (scene.py + landscapes/morros.py):
-//  - flat-band sky with crisp band edges (no dithering), phased sun/moon, stars
+//  - smooth 256-step sky gradient (no dithering), phased sun/moon, stars
 //  - cel-shaded clouds with a flat base and lifecycle (enter from the edge)
-//  - complete cel-shaded Los Morros, hills, stepped haze bands and summit snow
+//  - complete cel-shaded Los Morros, hills, smooth base haze and summit snow
 //  - left grove, saman/ceiba/cuji/araguaney/palms, 3D cabin, dock and boat
-//  - lake with geometric reflection, horizon line, sun/moon column, ripples and waves
+//  - lake with smooth depth gradient, geometric reflection, horizon line,
+//    sun/moon column, ripples and waves
 //  - foreground: promontory, dark bank, silhouette palms, reeds, cattails, birds
 //  - rain/snow/fog/lightning/hail, rainbow, fireworks
 //  - ambient events (port of ambient.py): meteor showers, ISS, airplane, Venus,
@@ -718,17 +719,17 @@ export class SceneRenderer {
       }
     }
 
-    // Stepped haze at the mountain base: 4 flat bands (0 = none, 1..4 = strength)
+    // Smooth haze gradient at the mountain base (0 = none, up to 0.8 at the horizon)
     const hazeBand = 20 * S;
-    const hazeMask = new Uint8Array(size);
+    const hazeMask = new Float32Array(size);
     for (let y = r0; y < HOR; y++) {
       const ry = y - r0;
       const ht = clamp((y - (HOR - hazeBand)) / Math.max(1, hazeBand), 0, 1);
-      const hq = Math.floor(ht * 4 + 0.5);
-      if (hq <= 0) continue;
+      if (ht <= 0.002) continue;
+      const hk = smoothstep(ht) * 0.8;
       for (let x = 0; x < W; x++) {
         const idx = ry * W + x;
-        if (midMask[idx]) hazeMask[idx] = hq;
+        if (midMask[idx]) hazeMask[idx] = hk;
       }
     }
     // Snow depth per column
@@ -1589,12 +1590,12 @@ export class SceneRenderer {
             c0 = snowCol[0] * 0.92; c1 = snowCol[1] * 0.92; c2 = snowCol[2] * 0.92;
           }
         }
-        const hl = T.hazeMask[idx];
-        if (hl) {
-          const hk = hl * 0.2; // flat blend steps: 0.2 / 0.4 / 0.6 / 0.8
-          c0 = c0 * (1 - hk) + hazeCol[0] * hk;
-          c1 = c1 * (1 - hk) + hazeCol[1] * hk;
-          c2 = c2 * (1 - hk) + hazeCol[2] * hk;
+        const hk = T.hazeMask[idx];
+        if (hk > 0.002) {
+          const invH = 1 - hk;
+          c0 = c0 * invH + hazeCol[0] * hk;
+          c1 = c1 * invH + hazeCol[1] * hk;
+          c2 = c2 * invH + hazeCol[2] * hk;
         }
         const o = (y * W + x) * 3;
         this.buf[o] = c0; this.buf[o + 1] = c1; this.buf[o + 2] = c2;
@@ -2051,20 +2052,30 @@ export class SceneRenderer {
     const hWater = WB - HOR;
     const rain = cond.rain;
 
-    // 1-2. Water base bands + clean planar mirror reflection
+    // 1-2. Continuous water depth gradient + clean planar mirror reflection
+    const wFar = pal.water_far, wMid = pal.water_mid, wNear = pal.water_near;
     for (let dy = 0; dy < hWater; dy++) {
       const y = HOR + dy;
       const dep = dy / Math.max(1, hWater - 1);
-      // 3 flat water bands: far, mid, near (crisp boundaries, no dithering).
-      const wIdx = dep < 0.5 ? 0 : dep < 0.82 ? 1 : 2;
-      const waterC = wIdx === 0 ? pal.water_far : wIdx === 1 ? pal.water_mid : pal.water_near;
+      // Smooth depth gradient (water_far -> water_mid -> water_near): the
+      // lake deepens gradually with no flat horizontal flag-like bands.
+      let wc0, wc1, wc2;
+      if (dep <= 0.46) {
+        const k = smoothstep(dep / 0.46);
+        wc0 = wFar[0] + (wMid[0] - wFar[0]) * k;
+        wc1 = wFar[1] + (wMid[1] - wFar[1]) * k;
+        wc2 = wFar[2] + (wMid[2] - wFar[2]) * k;
+      } else {
+        const k = smoothstep((dep - 0.46) / 0.54);
+        wc0 = wMid[0] + (wNear[0] - wMid[0]) * k;
+        wc1 = wMid[1] + (wNear[1] - wMid[1]) * k;
+        wc2 = wMid[2] + (wNear[2] - wMid[2]) * k;
+      }
       const srcY = clamp(HOR - 1 - Math.round(dy * 1.08), 0, HOR - 1);
       const rippleRow = (dy % Math.max(3, Math.round(3.5 * S))) === 0;
-      // The lake deepens toward the shore in flat row bands: each band blends
-      // the same mirror reflection with a stronger tint of the band colour.
-      const fade = clamp((dep - 0.56) / 0.44 + 0.30 * rain, 0, 1);
-      const fadeQ = Math.floor(fade * 4 + 0.5) / 4;
-      const invFade = 1 - fadeQ;
+      // Reflection fades smoothly into the water gradient toward the shore.
+      const fade = smoothstep(clamp((dep - 0.56) / 0.44 + 0.30 * rain, 0, 1));
+      const invFade = 1 - fade;
       const slitPeriod = Math.max(4, Math.round(4.5 * S));
       const slitPhase = dy % slitPeriod === 0 && dy >= 2 * S;
       const zigAmp = 1.8 * S * (0.3 + 0.7 * dep);
@@ -2074,15 +2085,15 @@ export class SceneRenderer {
         const si = (srcY * W + sx) * 3;
         const slits = slitPhase && Math.sin((x / S) * 0.07 + (dy / S) * 0.5 - t * 1.6) > (0.32 - 0.35 * dep);
         const o = (y * W + x) * 3;
-        if (slits || fadeQ >= 0.999) {
-          this.buf[o] = waterC[0]; this.buf[o + 1] = waterC[1]; this.buf[o + 2] = waterC[2];
+        if (slits) {
+          this.buf[o] = wc0; this.buf[o + 1] = wc1; this.buf[o + 2] = wc2;
         } else {
-          const r0 = this.buf[si] * 0.78 + pal.water_mid[0] * 0.22;
-          const r1 = this.buf[si + 1] * 0.78 + pal.water_mid[1] * 0.22;
-          const r2 = this.buf[si + 2] * 0.78 + pal.water_mid[2] * 0.22;
-          this.buf[o] = r0 * invFade + waterC[0] * fadeQ;
-          this.buf[o + 1] = r1 * invFade + waterC[1] * fadeQ;
-          this.buf[o + 2] = r2 * invFade + waterC[2] * fadeQ;
+          const r0 = this.buf[si] * 0.78 + wc0 * 0.22;
+          const r1 = this.buf[si + 1] * 0.78 + wc1 * 0.22;
+          const r2 = this.buf[si + 2] * 0.78 + wc2 * 0.22;
+          this.buf[o] = r0 * invFade + wc0 * fade;
+          this.buf[o + 1] = r1 * invFade + wc1 * fade;
+          this.buf[o + 2] = r2 * invFade + wc2 * fade;
         }
       }
     }
@@ -3361,11 +3372,10 @@ export class SceneRenderer {
       for (let x = 0; x < W; x++) {
         const fogOpen = this.cur.amb ? this.cur.amb.fogOpen : 1;
         const density = clamp((b1 * wisp1[x] + b2 * wisp2[x]) * cond.fog * 0.74 * fogOpen, 0, 0.80);
-        if (density <= 0.06) continue;
-        // Flat translucent layers: quantize the density into 6 steps and
-        // alpha-blend the fog tone over the scene (no dot dithering).
-        const a = Math.floor(density * 6 + 0.5) / 6;
-        if (a <= 0) continue;
+        if (density <= 0.004) continue;
+        // Smooth translucent mist: continuous alpha blend of the fog tone
+        // over the scene (no quantized steps, no dithering).
+        const a = density;
         const o = (y * W + x) * 3;
         const inv = 1 - a;
         this.buf[o] = this.buf[o] * inv + tone[0] * a;
