@@ -1294,40 +1294,48 @@ export class SceneRenderer {
   // ------------------------------------------------------------------ sky
   _drawSky() {
     const { pal, cond, sun, moon } = this.cur;
-    const W = this.W, HOR = this.HOR;
+    const W = this.W, HOR = this.HOR, buf = this.buf;
     const stops = [
       [0.0, pal.sky_top], [0.38, pal.sky_mid], [0.74, pal.sky_low], [1.0, pal.sky_hor],
     ];
-    const n = 7;
-    const ramp = [];
-    for (let i = 0; i < n; i++) {
-      const u = i / (n - 1);
-      for (let s = 0; s < stops.length - 1; s++) {
-        const [u0, c0] = stops[s], [u1, c1] = stops[s + 1];
-        if (u <= u1 + 1e-5) {
-          ramp.push(mix(c0, c1, smoothstep((u - u0) / Math.max(1e-5, u1 - u0))));
-          break;
-        }
-      }
+    // Continuous sky gradient sampled into a fine 256-step LUT (1 RGB unit
+    // per step): reads as a smooth gradient instead of flag-like flat bands,
+    // with no dithering or dot grids.
+    const N = 256;
+    const lut = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) {
+      const u = i / (N - 1);
+      let s = 0;
+      while (s < stops.length - 2 && u > stops[s + 1][0]) s++;
+      const [u0, c0] = stops[s], [u1, c1] = stops[s + 1];
+      const k = smoothstep((u - u0) / Math.max(1e-5, u1 - u0));
+      lut[i * 3] = c0[0] + (c1[0] - c0[0]) * k;
+      lut[i * 3 + 1] = c0[1] + (c1[1] - c0[1]) * k;
+      lut[i * 3 + 2] = c0[2] + (c1[2] - c0[2]) * k;
     }
     const hasSun = !!sun, hasMoon = !sun && !!moon;
     const glowVis = hasSun
       ? Math.max(0, 1 - 0.85 * cond.cloud - 0.45 * cond.fog - 0.5 * cond.rain)
       : hasMoon ? Math.max(0, 1 - 0.85 * cond.cloud - 0.5 * cond.fog) * 0.14 * moon.illum : 0;
+    const sunInvW = 1 / (W * 0.40), sunInvH = 1 / (HOR * 0.52);
+    const moonInvW = 1 / (W * 0.34), moonInvH = 1 / (HOR * 0.46);
     for (let y = 0; y < HOR; y++) {
       const baseU = clamp01(y / (HOR - 1));
+      const rowO = y * W * 3;
       for (let x = 0; x < W; x++) {
         let u = baseU;
         if (hasSun) {
-          const dx = (x - sun.x) / (W * 0.40), dy = (y - sun.y) / (HOR * 0.52);
+          const dx = (x - sun.x) * sunInvW, dy = (y - sun.y) * sunInvH;
           u = clamp01(u + Math.exp(-(dx * dx + dy * dy)) * (0.24 + 0.14 * (1 - sun.elev)) * glowVis);
         } else if (hasMoon && glowVis > 0) {
-          const dx = (x - moon.x) / (W * 0.34), dy = (y - moon.y) / (HOR * 0.46);
+          const dx = (x - moon.x) * moonInvW, dy = (y - moon.y) * moonInvH;
           u = clamp01(u + Math.exp(-(dx * dx + dy * dy)) * glowVis);
         }
-        // Clean flat colour bands: crisp step between ramp levels, no dithering.
-        const idx = Math.min(n - 1, Math.floor(u * (n - 1) + 0.5));
-        this._p(x, y, ramp[idx]);
+        const li = Math.round(u * (N - 1)) * 3;
+        const o = rowO + x * 3;
+        buf[o] = lut[li];
+        buf[o + 1] = lut[li + 1];
+        buf[o + 2] = lut[li + 2];
       }
     }
   }
