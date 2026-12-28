@@ -333,6 +333,7 @@ export class SceneRenderer {
     this._initTerrain();
     this._initTrees();
     this._initParticles();
+    this._initForegroundFlora();
   }
 
   // ================================================================ INIT
@@ -340,7 +341,7 @@ export class SceneRenderer {
     const r = makeRng(1919);
     this.stars = [];
     // Keep the same star density in the wider landscape sky.
-    const nStars = Math.max(110, Math.round((110 * this.W * this.HOR) / (VIEW_W * HORIZON)));
+    const nStars = Math.max(140, Math.round((150 * this.W * this.HOR) / (VIEW_W * HORIZON)));
     for (let i = 0; i < nStars; i++) {
       this.stars.push({
         x: Math.floor(2 + r() * (this.W - 4)),
@@ -349,6 +350,46 @@ export class SceneRenderer {
         phase: r() * Math.PI * 2,
         speed: 0.7 + r() * 1.3,
         cross: r() < 0.07,
+      });
+    }
+
+    // Milky Way: precomputed soft diagonal band with star dust and a dark rift
+    // (only drawn on clear dark nights; crisp tiny stars on top for depth).
+    const W = this.W, HOR = this.HOR;
+    const mw = new Float32Array(W * HOR);
+    const mwCurve = (nx) => 0.12 + 0.34 * nx + 0.055 * Math.sin(nx * 5.2 + 0.5) + 0.025 * Math.sin(nx * 11.0 + 1.8);
+    for (let y = 0; y < HOR; y++) {
+      const ny = y / Math.max(1, HOR - 1);
+      for (let x = 0; x < W; x++) {
+        const nx = x / Math.max(1, W - 1);
+        const curve = mwCurve(nx);
+        const width = 0.075 + 0.045 * nx;
+        const dy = (ny - curve) / width;
+        const band = Math.exp(-dy * dy * 0.5);
+        if (band < 0.01) continue;
+        const tex = 0.55 + 0.22 * Math.sin(x * 0.043 + y * 0.088 + 1.2 * Math.sin(y * 0.05))
+          + 0.14 * Math.sin(x * 0.105 - y * 0.061 + 2.0) + 0.09 * Math.sin(y * 0.17 + x * 0.02);
+        const rift = Math.exp(-(((ny - curve - 0.018 * Math.sin(nx * 12 + 1.1)) / (0.018 + 0.012 * nx)) ** 2));
+        const darkRift = 0.55 * clamp01(0.5 + 0.5 * Math.sin(nx * 20 + 0.7));
+        mw[y * W + x] = clamp01(band * (0.38 + 0.62 * tex) * (1 - 0.62 * rift * darkRift) * 0.82);
+      }
+    }
+    this.milkyWay = mw;
+    this.milkyStars = [];
+    const rm = makeRng(2323);
+    const nMilky = Math.max(70, Math.round((130 * W * HOR) / (VIEW_W * HORIZON)));
+    for (let i = 0; i < nMilky; i++) {
+      const nx = rm();
+      const jitter = (rm() + rm() + rm() - 1.5) * 1.5;
+      const ny = mwCurve(nx) + jitter * (0.075 + 0.045 * nx);
+      if (ny < 0.02 || ny > 0.985) continue;
+      this.milkyStars.push({
+        x: Math.round(nx * (W - 1)),
+        y: Math.round(ny * (HOR - 1)),
+        b: 0.28 + rm() * 0.68,
+        phase: rm() * Math.PI * 2,
+        speed: 1.0 + rm() * 1.7,
+        warm: rm() < 0.35,
       });
     }
   }
@@ -385,6 +426,9 @@ export class SceneRenderer {
         puffs.push([-R * (1.90 + r() * 0.32), -R * 0.14, R * (0.32 + r() * 0.10)]);
         puffs.push([R * (1.90 + r() * 0.32), -R * 0.13, R * (0.30 + r() * 0.10)]);
       }
+      // Extra sunlit crown puffs for a fluffier cumulus silhouette.
+      puffs.push([-R * (0.36 + r() * 0.24), -R * (1.06 + r() * 0.12), R * (0.38 + r() * 0.10)]);
+      puffs.push([R * (0.38 + r() * 0.24), -R * (1.04 + r() * 0.12), R * (0.35 + r() * 0.10)]);
 
       const tailExt = Math.max(3, Math.round(4.5 * s));
       const pad = 2 + tailExt;
@@ -403,7 +447,9 @@ export class SceneRenderer {
       const bestZ = new Float32Array(w * h).fill(-1);
       const bestNy = new Float32Array(w * h);
       const bestNx = new Float32Array(w * h);
-      for (const [cx, cy, rad] of puffs) {
+      const puffId = new Int16Array(w * h).fill(-1);
+      for (let pi = 0; pi < puffs.length; pi++) {
+        const [cx, cy, rad] = puffs[pi];
         const x0 = Math.max(0, Math.floor(cx + offX - rad * flat) - 1);
         const x1 = Math.min(w - 1, Math.ceil(cx + offX + rad * flat) + 1);
         const y0 = Math.max(0, Math.floor(baseY + cy - rad) - 1);
@@ -420,6 +466,7 @@ export class SceneRenderer {
                 bestZ[idx] = pz;
                 bestNy[idx] = -py;
                 bestNx[idx] = px;
+                puffId[idx] = pi;
               }
               inside[idx] = 1;
             }
@@ -451,6 +498,7 @@ export class SceneRenderer {
       const shade = new Float32Array(ww * hh);
       const nxArr = new Float32Array(ww * hh);
       const rim = new Uint8Array(ww * hh);
+      const cid = new Int16Array(ww * hh).fill(-1);
       const shelfH = Math.max(2, Math.round(2.4 * s));
       for (let y = 0; y < hh; y++) {
         const relY = y / Math.max(1, hh - 1);
@@ -464,12 +512,14 @@ export class SceneRenderer {
           if (isShelf) dl = Math.max(dl, 0.82);
           shade[dst] = dl;
           nxArr[dst] = bestNx[src];
+          cid[dst] = puffId[src];
           const above = y > 0 ? inside[(y - 1 + y0) * w + (x + x0)] : 0;
           if (!above) rim[dst] = 1;
         }
       }
-      // Smooth 1 px cloudy silhouette rim: boundary pixels get fractional
-      // alpha from their 8-neighbour mask coverage (interior stays solid).
+      // Crisp 1 px cloudy silhouette rim (fractional alpha from 8-neighbour
+      // mask coverage) plus lobe crease/rim shading where puffs overlap.
+      const lobe = new Float32Array(ww * hh);
       for (let y = 0; y < hh; y++) {
         for (let x = 0; x < ww; x++) {
           const dst = y * ww + x;
@@ -482,10 +532,24 @@ export class SceneRenderer {
               if (yy >= 0 && yy < hh && xx >= 0 && xx < ww && mask[yy * ww + xx]) nb++;
             }
           }
-          edgeA[dst] = nb === 8 ? 1 : 0.42 + 0.58 * (nb / 8);
+          edgeA[dst] = nb === 8 ? 1 : 0.64 + 0.36 * (nb / 8);
+          const id = cid[dst];
+          if (id >= 0) {
+            let adj = 0;
+            const up = y > 0 && mask[(y - 1) * ww + x];
+            const dn = y + 1 < hh && mask[(y + 1) * ww + x];
+            const lf = x > 0 && mask[y * ww + x - 1];
+            const rt = x + 1 < ww && mask[y * ww + x + 1];
+            if (up && cid[(y - 1) * ww + x] >= 0 && cid[(y - 1) * ww + x] !== id) adj += 0.18;
+            else if (!up) adj += 0.04;
+            if (dn && cid[(y + 1) * ww + x] >= 0 && cid[(y + 1) * ww + x] !== id) adj -= 0.26;
+            if (lf && cid[y * ww + x - 1] >= 0 && cid[y * ww + x - 1] !== id) adj += 0.11;
+            if (rt && cid[y * ww + x + 1] >= 0 && cid[y * ww + x + 1] !== id) adj -= 0.15;
+            lobe[dst] = adj;
+          }
         }
       }
-      sprites.push({ w: ww, h: hh, mask, edgeA, shade, nx: nxArr, rim });
+      sprites.push({ w: ww, h: hh, mask, edgeA, shade, lobe, nx: nxArr, rim });
     }
     this.cloudSprites = sprites;
     const n = sprites.length;
@@ -768,6 +832,35 @@ export class SceneRenderer {
       }
     }
 
+    // ---- Subtle foliage/hill texture maps (no hard lines on the cliffs).
+    // Precomputed once so the soft leaf/grove mottling stays stable at every
+    // canvas size (no per-frame trig, no dithering).
+    const vegTex = new Int8Array(size);  // 1 lit leaf clump, -1 shaded clump
+    const hillTex = new Int8Array(size); // 1 lit grove, -1 shaded grove
+    for (let y = r0; y < HOR; y++) {
+      const ry = y - r0;
+      for (let x = 0; x < W; x++) {
+        const idx = ry * W + x;
+        const xr = xs[x];
+        if (midMask[idx]) {
+          if (tonesL[idx] >= 6 || tonesR[idx] >= 6) {
+            const dy = dyM[idx];
+            const va = Math.sin(xr * 0.92 + 0.50 * Math.sin(dy * 0.39 + xr * 0.15) + 0.4);
+            const vb = Math.sin(dy * 0.84 + 0.45 * Math.sin(xr * 0.36 + 1.2) + 0.9);
+            const vv = va * vb + 0.18 * Math.sin(xr * 1.75 + dy * 1.10);
+            vegTex[idx] = vv > 0.44 ? 1 : (vv < -0.46 ? -1 : 0);
+          }
+        } else if (hfMask[idx] || hbMask[idx]) {
+          const isFront = !!hfMask[idx];
+          const hdy = isFront ? dyF[idx] : dyB[idx];
+          const ha = Math.sin(xr * 0.68 + 0.85 * Math.sin(hdy * 0.52 + xr * 0.11));
+          const hb2 = Math.sin(hdy * 1.02 + 0.65 * Math.sin(xr * 0.42 + 1.2) + 0.7);
+          const hv = ha * hb2 + 0.16 * Math.sin(xr * 1.50 - hdy * 0.60);
+          hillTex[idx] = hv > 0.40 ? 1 : (hv < -0.42 ? -1 : 0);
+        }
+      }
+    }
+
     // Smooth haze gradient at the mountain base (0 = none, up to 0.8 at the horizon)
     const hazeBand = 20 * S;
     const hazeMask = new Float32Array(size);
@@ -871,7 +964,7 @@ export class SceneRenderer {
 
     this.terrain = {
       r0, rows, size, tonesL, tonesR, farMask, midMask, hbMask, hfMask,
-      dyM, dyF, dyB, capZone, hazeMask, snowDepth, farTop, midTop, hbTop, hfTop,
+      dyM, dyF, dyB, capZone, hazeMask, snowDepth, vegTex, hillTex, farTop, midTop, hbTop, hfTop,
       farTopF, midTopF, hbTopF, hfTopF,
       farTreelineH, farPalms, promTop, fgTop, waterLimitY, promTopF, fgTopF,
     };
@@ -1100,6 +1193,224 @@ export class SceneRenderer {
     }
   }
 
+  // Foreground flora: grass tufts, corner broad-leaf rosettes, small meadow
+  // flowers and lily pads on the lake. Deterministic (seeded) and laid out in
+  // canvas pixels so it fills any aspect width (portrait, wide, widget).
+  _initForegroundFlora() {
+    const r = makeRng(4242);
+    const S = this.S, W = this.W, H = this.H, HOR = this.HOR, LW = this.LW, T = this.terrain;
+    const X = (x) => clamp(Math.round(x), 0, W - 1);
+
+    // 1. Grass tufts: low meadow along the ridge, tall lush blades at corners
+    // and a deeper foreground row that fills the bank.
+    this.fgGrass = [];
+    const nTufts = Math.max(105, Math.round((175 * W) / 390));
+    for (let i = 0; i < nTufts; i++) {
+      const u = ((i + 0.15 + r() * 0.7) / nTufts) * LW;
+      const xi = X(u * S);
+      const edge = clamp01(Math.exp(-((u / 31) ** 2)) + Math.exp(-(((LW - u) / 31) ** 2)));
+      const rowRoll = r();
+      const top = T.fgTop[xi];
+      const maxDepth = Math.max(0.5, (H - 1 - top) / S - 0.2);
+      const deepProb = 0.20 + 0.40 * edge;
+      const deepRow = rowRoll > 1 - deepProb;
+      let depth = deepRow ? 4.5 + r() * 24.0 : (rowRoll < 0.52 ? 0.3 + r() * 1.5 : 1.8 + r() * 4.4);
+      depth = Math.min(depth, maxDepth);
+      const baseY = top + depth * S;
+      const phase = r() * Math.PI * 2;
+      const nBlades = 3 + Math.floor(r() * 3) + (edge > 0.45 ? 1 : 0);
+      const blades = [];
+      const hBase = deepRow
+        ? (depth * 0.80 + 1.4 + r() * 2.4 + edge * (4.6 + r() * 4.8)) * S
+        : (3.4 + r() * 3.2 + edge * (8.0 + r() * 10.0)) * S;
+      const tall = !deepRow && rowRoll >= 0.56 ? 1.18 + r() * 0.46 : 1;
+      for (let b = 0; b < nBlades; b++) {
+        const leanPx = ((r() * 2 - 1) * 1.6 + (r() < 0.5 ? -1 : 1) * edge * 1.4) * S;
+        const bh = hBase * (0.62 + r() * 0.62) * tall;
+        blades.push({
+          dx: (r() * 2 - 1) * 1.25 * S,
+          h: bh,
+          lean: leanPx,
+          w: Math.max(0.9, (0.66 + r() * 0.36) * S),
+          tone: r(),
+          curve: 0.35 + r() * 0.35,
+          deep: deepRow,
+        });
+      }
+      this.fgGrass.push({ x: xi, baseY, phase, blades, edge, row: rowRoll });
+    }
+    this.fgGrass.sort((a, b) => a.baseY - b.baseY);
+
+    // 2. Broad-leaf rosettes near the bottom corners.
+    this.fgRosettes = [];
+    const nCorner = Math.max(4, Math.round(4 * (LW / 210)));
+    const perSide = nCorner >= 5 ? 3 : 2;
+    const cornerU = [];
+    for (let side = 0; side < 2; side++) {
+      for (let k = 0; k < perSide; k++) {
+        const u = side === 0 ? 1.8 + k * 6.4 + r() * 2.2 : LW - 2.6 - k * 6.4 - r() * 2.2;
+        cornerU.push([side, u]);
+      }
+    }
+    for (const [side, u] of cornerU) {
+      const xi = X(u * S);
+      if (T.fgTop[xi] >= H - 1) continue;
+      const bankDepth = Math.max(6 * S, H - T.fgTop[xi]);
+      const baseY = Math.min(H - 0.5 * S, Math.max(T.fgTop[xi] + 1.5 * S, H - (0.9 + r() * 2.4) * S));
+      const maxL = clamp(bankDepth * (0.95 + r() * 0.42), 10 * S, 44 * S);
+      const nLeaves = 10 + Math.floor(r() * 5);
+      const leaves = [];
+      for (let l = 0; l < nLeaves; l++) {
+        const lt = nLeaves > 1 ? l / (nLeaves - 1) : 0.5;
+        const spread = (lt * 2 - 1) * (0.98 + r() * 0.18);
+        const ang = -Math.PI / 2 + spread + (side === 0 ? 0.14 : -0.14);
+        const len = maxL * (0.52 + r() * 0.48) * (1 - 0.22 * Math.abs(spread));
+        const width = Math.max(2.1, (1.12 + r() * 0.76) * S);
+        const tone = r();
+        const droop = (0.10 + r() * 0.22) * len * (l % 2 ? 1 : -0.5);
+        leaves.push({ ang, len, width, tone, droop });
+      }
+      // Back (outer) leaves first, then inner leaves.
+      leaves.sort((a, b) => Math.abs(b.ang + Math.PI / 2) - Math.abs(a.ang + Math.PI / 2));
+      this.fgRosettes.push({ x: xi, baseY, leaves, side });
+    }
+    // 2b. Lakeside leaf fans rooted at the bank-top corners so they rise into
+    // the visible lake above the HUD panel.
+    for (let side = 0; side < 2; side++) {
+      for (let k = 0; k < 2; k++) {
+        const u = side === 0 ? 3.2 + k * 8.4 + r() * 1.8 : LW - 3.8 - k * 8.4 - r() * 1.8;
+        const xi = X(u * S);
+        const baseY = T.fgTop[xi] - (0.3 + r() * 0.9) * S;
+        const maxL = (9.5 + r() * 9.5) * S;
+        const nLeaves = 7 + Math.floor(r() * 3);
+        const leaves = [];
+        for (let l = 0; l < nLeaves; l++) {
+          const lt = nLeaves > 1 ? l / (nLeaves - 1) : 0.5;
+          const spread = (lt * 2 - 1) * (0.90 + r() * 0.16);
+          const ang = -Math.PI / 2 + spread + (side === 0 ? 0.12 : -0.12);
+          const len = maxL * (0.55 + r() * 0.45) * (1 - 0.18 * Math.abs(spread));
+          const width = Math.max(1.45, (0.78 + r() * 0.52) * S);
+          leaves.push({ ang, len, width, tone: r(), droop: (0.08 + r() * 0.16) * len * (l % 2 ? 1 : -0.4) });
+        }
+        leaves.sort((a, b) => Math.abs(b.ang + Math.PI / 2) - Math.abs(a.ang + Math.PI / 2));
+        this.fgRosettes.push({ x: xi, baseY, leaves, side, edgeFan: true });
+      }
+    }
+
+    // 3. Small meadow flowers on thin stems.
+    this.fgFlowers = [];
+    const nFlowers = Math.max(16, Math.round((26 * LW) / 210));
+    for (let i = 0; i < nFlowers; i++) {
+      const u = (0.06 + 0.88 * ((i + 0.2 + r() * 0.6) / nFlowers)) * LW;
+      const xi = X(u * S);
+      const top = T.fgTop[xi];
+      const kk = r();
+      const kind = kk < 0.42 ? 0 : (kk < 0.74 ? 1 : 2);
+      this.fgFlowers.push({
+        x: xi,
+        baseY: top + (0.8 + r() * 3.6) * S,
+        stemH: (3.4 + r() * 4.4) * S,
+        kind,
+        phase: r() * Math.PI * 2,
+        size: (1.12 + r() * 0.62) * S,
+        lean: (r() * 2 - 1) * 0.9 * S,
+      });
+    }
+
+    // 3b. Tall foreground reeds/sedges framing the sides and rising above
+    // the bank into the lake (with a few cattail heads on the tallest stems).
+    this.fgTallReeds = [];
+    const addReedClump = (u, n, hMin, hMax, withHead) => {
+      const xi = X(clamp(u, 0.5, LW - 0.5) * S);
+      const clump = {
+        x: xi,
+        baseY: T.fgTop[xi] + (0.3 + r() * 2.4) * S,
+        phase: r() * Math.PI * 2,
+        blades: [],
+      };
+      for (let b = 0; b < n; b++) {
+        const hh = (hMin + r() * (hMax - hMin)) * S;
+        const dir = r() < 0.5 ? -1 : 1;
+        const k = hMax > 0 ? hh / (hMax * S) : 0.5;
+        clump.blades.push({
+          dx: (r() * 2 - 1) * 2.4 * S,
+          h: hh,
+          lean: dir * (1.0 + r() * 4.2) * S * (0.35 + k * 0.9),
+          w: Math.max(1.0, (0.78 + r() * 0.48) * S),
+          tone: r(),
+          head: !!(withHead && b < 2 && k > 0.45),
+          phase: r() * Math.PI * 2,
+        });
+      }
+      this.fgTallReeds.push(clump);
+    };
+    const leftAnchors = [2.6, 6.2, 10.8, 16.2, 23.0, 31.5];
+    const rightAnchors = leftAnchors.map((x) => LW - x);
+    for (let i = 0; i < leftAnchors.length; i++) {
+      addReedClump(leftAnchors[i], 5 + (i % 2), 14 - i * 1.2, 34 - i * 2.6, i < 3);
+      addReedClump(rightAnchors[i], 5 + (i % 2), 14 - i * 1.2, 34 - i * 2.6, i < 3);
+    }
+    if (LW > 260) {
+      addReedClump(1.6, 6, 16, 34, true);
+      addReedClump(LW - 1.6, 6, 16, 34, true);
+    }
+
+    // 3c. Low broad-leaf ground cover scattered over the foreground bank.
+    this.fgCover = [];
+    const nCover = Math.max(42, Math.round((108 * LW) / 210));
+    for (let i = 0; i < nCover; i++) {
+      const u = ((i + 0.2 + r() * 0.6) / nCover) * LW;
+      const xi = X(u * S);
+      const top = T.fgTop[xi];
+      const maxD = (H - 1 - top) / S - 1.2;
+      if (maxD < 3) continue;
+      const depth = 2.4 + r() * Math.max(1, maxD - 2.6);
+      const size = (1.05 + r() * 1.15) * S;
+      const nLeaf = 3 + Math.floor(r() * 2);
+      const leaves = [];
+      for (let l = 0; l < nLeaf; l++) {
+        const ang = -Math.PI / 2 + (l - (nLeaf - 1) / 2) * 0.95 + (r() * 2 - 1) * 0.2;
+        leaves.push({ ang, len: size * (0.8 + r() * 0.5), w: Math.max(0.85, size * (0.45 + r() * 0.22)), tone: r() });
+      }
+      this.fgCover.push({ x: xi, y: top + depth * S, leaves, phase: r() * Math.PI * 2 });
+    }
+    this.fgCover.sort((a, b) => a.y - b.y);
+
+    // 4. Lily pads + lotus blossoms floating near the foreground banks.
+    this.lilies = [];
+    const C = this.X0;
+    const addCluster = (uCenter, count, flower) => {
+      for (let i = 0; i < count; i++) {
+        const uu = clamp(uCenter + (r() * 2 - 1) * 6.5, 3, LW - 3);
+        const xi = X(uu * S);
+        const limit = T.waterLimitY[xi];
+        if (limit <= HOR + 8 * S) continue;
+        const rx = (2.0 + r() * 2.45) * S;
+        const ry = Math.max(0.72, rx * (0.36 + r() * 0.08));
+        const y = limit - (4.5 + r() * 25.0) * S;
+        if (y - ry < HOR + 4 * S || y + ry > limit - 0.5) continue;
+        this.lilies.push({
+          x: uu * S, y, rx, ry,
+          phase: r() * Math.PI * 2,
+          notch: (r() * 2 - 1) * 0.8,
+          tone: r(),
+          flower: !!(flower && i === 0),
+        });
+      }
+    };
+    addCluster(C + 22, 4, false);
+    addCluster(C + 37, 3, false);
+    addCluster(C + 88, 4, true);
+    addCluster(C + 141, 3, false);
+    addCluster(C + 158, 4, true);
+    addCluster(C + 173, 2, false);
+    if (LW > 260) {
+      addCluster(14, 3, false);
+      addCluster(LW - 14, 3, true);
+    }
+    this.lilies.sort((a, b) => a.y - b.y);
+  }
+
   // ============================================================ TRANSITIONS
   // Smooths weather and time (never resets on jumps: every change is transient).
   _smooth(env, t) {
@@ -1298,26 +1609,107 @@ export class SceneRenderer {
     }
   }
 
-  // Anti-aliased line segment with fractional distance coverage.
+  // Anti-aliased line segment with fractional distance coverage. Uses a fast
+  // scanline coverage path (major axis rows/columns + round caps) and inlines
+  // buffer writes; it is called thousands of times per frame by the foliage.
   _lineAA(x0, y0, x1, y1, c, width = 1, alpha = 1) {
-    const W = this.W, H = this.H;
-    const minX = Math.max(0, Math.floor(Math.min(x0, x1) - width - 1));
-    const maxX = Math.min(W - 1, Math.ceil(Math.max(x0, x1) + width + 1));
-    const minY = Math.max(0, Math.floor(Math.min(y0, y1) - width - 1));
-    const maxY = Math.min(H - 1, Math.ceil(Math.max(y0, y1) + width + 1));
+    if (alpha <= 0.004) return;
+    const W = this.W, H = this.H, buf = this.buf;
     const dx = x1 - x0, dy = y1 - y0;
-    const len2 = dx * dx + dy * dy || 1;
+    const adx = Math.abs(dx), ady = Math.abs(dy);
+    const len = Math.sqrt(dx * dx + dy * dy);
     const half = Math.max(0.5, width * 0.5);
-    for (let y = minY; y <= maxY; y++) {
-      for (let x = minX; x <= maxX; x++) {
-        const px = x + 0.5 - x0, py = y + 0.5 - y0;
-        let t = (px * dx + py * dy) / len2;
-        t = t < 0 ? 0 : t > 1 ? 1 : t;
-        const ex = px - dx * t, ey = py - dy * t;
-        const cov = clamp(half + 0.5 - Math.sqrt(ex * ex + ey * ey), 0, 1) * alpha;
-        if (cov <= 0.01) continue;
-        if (cov >= 0.98) this._p(x, y, c);
-        else this._blendPx(x, y, c, cov);
+    const reach = half + 0.5;
+    const c0 = c[0], c1 = c[1], c2 = c[2];
+    const blend = (x, y, cov) => {
+      const o = (y * W + x) * 3;
+      if (cov >= 0.995) { buf[o] = c0; buf[o + 1] = c1; buf[o + 2] = c2; }
+      else { const inv = 1 - cov; buf[o] = buf[o] * inv + c0 * cov; buf[o + 1] = buf[o + 1] * inv + c1 * cov; buf[o + 2] = buf[o + 2] * inv + c2 * cov; }
+    };
+    if (len < 1e-4) {
+      const xa = Math.max(0, Math.floor(x0 - reach)), xb = Math.min(W - 1, Math.ceil(x0 + reach));
+      const ya = Math.max(0, Math.floor(y0 - reach)), yb = Math.min(H - 1, Math.ceil(y0 + reach));
+      for (let y = ya; y <= yb; y++) {
+        const ddy = y + 0.5 - y0;
+        for (let x = xa; x <= xb; x++) {
+          const ddx = x + 0.5 - x0;
+          const cov = (reach - Math.sqrt(ddx * ddx + ddy * ddy)) * alpha;
+          if (cov > 0.008) blend(x, y, cov > 1 ? 1 : cov);
+        }
+      }
+      return;
+    }
+    if (ady >= adx) {
+      const invDy = 1 / dy;
+      const cosS = ady / len;
+      const xRad = reach / cosS;
+      const yA = Math.max(0, Math.floor(Math.min(y0, y1) - reach));
+      const yB = Math.min(H - 1, Math.ceil(Math.max(y0, y1) + reach));
+      for (let y = yA; y <= yB; y++) {
+        const py = y + 0.5;
+        const t = (py - y0) * invDy;
+        if (t >= 0 && t <= 1) {
+          const lx = x0 + dx * t;
+          const xa = Math.max(0, Math.floor(lx - xRad)), xb = Math.min(W - 1, Math.ceil(lx + xRad));
+          for (let x = xa; x <= xb; x++) {
+            const covT = (reach - Math.abs(x + 0.5 - lx) * cosS);
+            if (covT <= 0.008) continue;
+            let cov = covT * alpha;
+            if (cov > 1) cov = 1;
+            blend(x, y, cov);
+          }
+        } else {
+          const ex = t < 0 ? x0 : x1, ey = t < 0 ? y0 : y1;
+          const ddy = py - ey;
+          const rad2 = reach * reach - ddy * ddy;
+          if (rad2 <= 0) continue;
+          const rad = Math.sqrt(rad2);
+          const xa = Math.max(0, Math.floor(ex - rad)), xb = Math.min(W - 1, Math.ceil(ex + rad));
+          for (let x = xa; x <= xb; x++) {
+            const ddx = x + 0.5 - ex;
+            const covT = reach - Math.sqrt(ddx * ddx + ddy * ddy);
+            if (covT <= 0.008) continue;
+            let cov = covT * alpha;
+            if (cov > 1) cov = 1;
+            blend(x, y, cov);
+          }
+        }
+      }
+    } else {
+      const invDx = 1 / dx;
+      const cosS = adx / len;
+      const yRad = reach / cosS;
+      const xA = Math.max(0, Math.floor(Math.min(x0, x1) - reach));
+      const xB = Math.min(W - 1, Math.ceil(Math.max(x0, x1) + reach));
+      for (let x = xA; x <= xB; x++) {
+        const px = x + 0.5;
+        const t = (px - x0) * invDx;
+        if (t >= 0 && t <= 1) {
+          const ly = y0 + dy * t;
+          const ya = Math.max(0, Math.floor(ly - yRad)), yb = Math.min(H - 1, Math.ceil(ly + yRad));
+          for (let y = ya; y <= yb; y++) {
+            const covT = (reach - Math.abs(y + 0.5 - ly) * cosS);
+            if (covT <= 0.008) continue;
+            let cov = covT * alpha;
+            if (cov > 1) cov = 1;
+            blend(x, y, cov);
+          }
+        } else {
+          const ex = t < 0 ? x0 : x1, ey = t < 0 ? y0 : y1;
+          const ddx = px - ex;
+          const rad2 = reach * reach - ddx * ddx;
+          if (rad2 <= 0) continue;
+          const rad = Math.sqrt(rad2);
+          const ya = Math.max(0, Math.floor(ey - rad)), yb = Math.min(H - 1, Math.ceil(ey + rad));
+          for (let y = ya; y <= yb; y++) {
+            const ddy = y + 0.5 - ey;
+            const covT = reach - Math.sqrt(ddx * ddx + ddy * ddy);
+            if (covT <= 0.008) continue;
+            let cov = covT * alpha;
+            if (cov > 1) cov = 1;
+            blend(x, y, cov);
+          }
+        }
       }
     }
   }
@@ -1358,14 +1750,19 @@ export class SceneRenderer {
   // Anti-aliased filled ellipse with smooth two-tone volume shading
   // (32-bit primitive for plants, produce, fish, pellets and props).
   _ellipseAA(cx, cy, rx, ry, colLit, colShade = null, alpha = 1, rot = 0) {
-    const W = this.W, H = this.H;
+    const W = this.W, H = this.H, buf = this.buf;
     if (rx <= 0 || ry <= 0 || alpha <= 0.004) return;
-    const R = Math.max(rx, ry) + 1.5;
-    const x0 = Math.max(0, Math.floor(cx - R)), x1 = Math.min(W - 1, Math.ceil(cx + R));
-    const y0 = Math.max(0, Math.floor(cy - R)), y1 = Math.min(H - 1, Math.ceil(cy + R));
     const cr = Math.cos(rot), sr = Math.sin(rot);
+    // Tight AABB of the rotated ellipse (huge win for long, thin leaves).
+    const ex = Math.sqrt(rx * rx * cr * cr + ry * ry * sr * sr) + 0.75;
+    const ey = Math.sqrt(rx * rx * sr * sr + ry * ry * cr * cr) + 0.75;
+    const x0 = Math.max(0, Math.floor(cx - ex)), x1 = Math.min(W - 1, Math.ceil(cx + ex));
+    const y0 = Math.max(0, Math.floor(cy - ey)), y1 = Math.min(H - 1, Math.ceil(cy + ey));
     const invRx = 1 / rx, invRy = 1 / ry;
     const minR = Math.max(0.35, Math.min(rx, ry));
+    const maxD = 1 + 0.6 / minR;
+    const maxD2 = maxD * maxD;
+    const specAmt = colShade ? clamp01((minR - 0.78) / 0.95) : 0;
     const c = [0, 0, 0];
     for (let y = y0; y <= y1; y++) {
       const dy = y + 0.5 - cy;
@@ -1374,7 +1771,9 @@ export class SceneRenderer {
         const lx = dx * cr + dy * sr;
         const ly = -dx * sr + dy * cr;
         const nx = lx * invRx, ny = ly * invRy;
-        const d = Math.sqrt(nx * nx + ny * ny);
+        const d2 = nx * nx + ny * ny;
+        if (d2 > maxD2) continue;
+        const d = Math.sqrt(d2);
         const cov = clamp((1 - d) * minR + 0.5, 0, 1) * alpha;
         if (cov <= 0.008) continue;
         let col = colLit;
@@ -1385,19 +1784,30 @@ export class SceneRenderer {
           c[2] = colShade[2] + (colLit[2] - colShade[2]) * lit;
           // Soft studio highlight near the upper-left (fades out on tiny
           // ellipses so ripples/leaves do not turn into bright crescents).
-          const specAmt = clamp01((minR - 0.78) / 0.95);
-          const sd = Math.hypot(nx + 0.34, ny + 0.40);
-          const spec = clamp01(1 - sd / 0.52);
-          const sk = spec * spec * 0.27 * specAmt;
-          if (sk > 0.01 && d < 1) {
-            c[0] += (255 - c[0]) * sk;
-            c[1] += (255 - c[1]) * sk;
-            c[2] += (255 - c[2]) * sk;
+          if (specAmt > 0.01 && d2 < 1) {
+            const sx = nx + 0.34, sy = ny + 0.40;
+            const sd2 = sx * sx + sy * sy;
+            if (sd2 < 0.27) {
+              const spec = clamp01(1 - Math.sqrt(sd2) / 0.52);
+              const sk = spec * spec * 0.27 * specAmt;
+              if (sk > 0.01) {
+                c[0] += (255 - c[0]) * sk;
+                c[1] += (255 - c[1]) * sk;
+                c[2] += (255 - c[2]) * sk;
+              }
+            }
           }
           col = c;
         }
-        if (cov >= 0.995) this._p(x, y, col);
-        else this._blendPx(x, y, col, cov);
+        const o = (y * W + x) * 3;
+        if (cov >= 0.995) {
+          buf[o] = col[0]; buf[o + 1] = col[1]; buf[o + 2] = col[2];
+        } else {
+          const inv = 1 - cov;
+          buf[o] = buf[o] * inv + col[0] * cov;
+          buf[o + 1] = buf[o + 1] * inv + col[1] * cov;
+          buf[o + 2] = buf[o + 2] * inv + col[2] * cov;
+        }
       }
     }
   }
@@ -1490,7 +1900,10 @@ export class SceneRenderer {
     this.cur = { env, cond, pal, rawPal, sun, moon, nightW, daylight, t, now: this.smoothNow, amb, pomo };
     this._clearBuf(pal);
     this._drawSky();
-    if (nightW > 0.05 && cond.cloud < 0.95 && cond.fog < 0.65) this._drawStars();
+    if (nightW > 0.05 && cond.cloud < 0.95 && cond.fog < 0.65) {
+      this._drawMilkyWay();
+      this._drawStars();
+    }
     this._drawSkyAmbient();         // meteors, satellite, airplane, Venus, lunar halo (behind sun/moon)
     if (this.cur.sun) this._drawSun();
     if (this.cur.moon) this._drawMoon();
@@ -1570,6 +1983,49 @@ export class SceneRenderer {
     }
   }
 
+  _drawMilkyWay() {
+    const { pal, cond, nightW, t } = this.cur;
+    const k = clamp01((nightW - 0.18) / 0.55) * clamp01(1 - cond.cloud * 1.05)
+      * clamp01(1 - cond.fog * 0.70) * clamp01(1 - cond.snow * 0.60);
+    if (k <= 0.02) return;
+    const W = this.W, HOR = this.HOR, buf = this.buf, mw = this.milkyWay;
+    const cool = lin2(pal.star, 0.46, pal.sky_mid, 0.54);
+    const warm = lin2(pal.moon_core, 0.44, pal.cloud_mid, 0.56);
+    const kGain = 0.50 * k;
+    for (let y = 0; y < HOR; y++) {
+      const ro = y * W * 3;
+      for (let x = 0; x < W; x++) {
+        const m = mw[y * W + x];
+        if (m <= 0.012) continue;
+        const wmix = m * m * 0.55;
+        const a = m * kGain;
+        const o = ro + x * 3;
+        const r0 = cool[0] + (warm[0] - cool[0]) * wmix;
+        const r1 = cool[1] + (warm[1] - cool[1]) * wmix;
+        const r2 = cool[2] + (warm[2] - cool[2]) * wmix;
+        buf[o] = Math.min(255, buf[o] + r0 * a);
+        buf[o + 1] = Math.min(255, buf[o + 1] + r1 * a);
+        buf[o + 2] = Math.min(255, buf[o + 2] + r2 * a);
+      }
+    }
+    // Crisp fine star dust along the band.
+    const starC = pal.star;
+    for (const st of this.milkyStars) {
+      if (st.x < 0 || st.x >= W || st.y < 0 || st.y >= HOR) continue;
+      const tw = 0.55 + 0.45 * Math.sin(t * st.speed + st.phase);
+      const a = clamp01(st.b * tw * k);
+      if (a <= 0.03) continue;
+      const col = st.warm ? warm : starC;
+      this._blendPx(st.x, st.y, col, Math.min(0.95, a * 0.88));
+      if (st.b > 0.82 && a > 0.55 && W >= 300) {
+        this._blendPx(st.x + 1, st.y, col, a * 0.35);
+        this._blendPx(st.x - 1, st.y, col, a * 0.35);
+        this._blendPx(st.x, st.y + 1, col, a * 0.35);
+        this._blendPx(st.x, st.y - 1, col, a * 0.35);
+      }
+    }
+  }
+
   _drawStars() {
     const { pal, cond, nightW, t } = this.cur;
     const vis = nightW * Math.max(0, 1 - cond.cloud * 1.1) * (1 - cond.fog * 0.6);
@@ -1594,13 +2050,31 @@ export class SceneRenderer {
   }
 
   _drawSun() {
-    const { pal, cond, sun } = this.cur;
+    const { pal, cond, sun, t } = this.cur;
     const dim = 1 - 0.78 * cond.cloud - 0.45 * cond.fog - 0.45 * cond.rain;
     if (dim < 0.32) return;
+    const S = this.S;
     const col = sun.elev < 0.38 ? mix(pal.sun_core, pal.sun_body, 0.22) : pal.sun_body;
+    const vis = clamp01((dim - 0.32) / 0.55);
+    // Warm corona + crisp sun rays (32-bit style spoked glow around the disc).
+    const glowC = pal.sun_glow || pal.sun_body;
+    this._glow(sun.x, sun.y, Math.max(sun.r * 4.6, 15 * S), glowC, 0.16 * vis, true);
+    this._glow(sun.x, sun.y, Math.max(sun.r * 2.4, 7 * S), pal.sun_core, 0.22 * vis, true);
+    const rays = 12;
+    const lowK = clamp01(1 - sun.elev * 1.4);
+    const rayBase = (0.21 + 0.12 * lowK) * vis * (1 - 0.45 * cond.rain) * (1 - 0.4 * cond.fog);
+    const rayC = lin2(pal.sun_core, 0.72, pal.sun_body, 0.28);
+    for (let i = 0; i < rays; i++) {
+      const ang = (i / rays) * Math.PI * 2 + i * 0.37 + 0.10 * Math.sin(t * 0.18 + i * 1.9);
+      const len = (i % 2 ? 5.2 + 1.2 * Math.sin(t * 0.55 + i) : 8.6 + 1.8 * Math.sin(t * 0.47 + i * 1.4)) * S * (1 + 0.55 * lowK);
+      const a0 = sun.r * 1.02;
+      const x0 = sun.x + Math.cos(ang) * a0, y0 = sun.y + Math.sin(ang) * a0;
+      const x1 = sun.x + Math.cos(ang) * (a0 + len), y1 = sun.y + Math.sin(ang) * (a0 + len);
+      this._lineAA(x0, y0, x1, y1, rayC, Math.max(0.85, 0.86 * S), rayBase * (i % 2 ? 0.62 : 1));
+    }
     this._disc(sun.x, sun.y, sun.r, col, this.HOR);
     if (sun.elev >= 0.38) {
-      this._disc(sun.x, sun.y, Math.max(1.0, sun.r - Math.max(1.5, 1.8 * this.S)), pal.sun_core, this.HOR);
+      this._disc(sun.x, sun.y, Math.max(1.0, sun.r - Math.max(1.5, 1.8 * S)), pal.sun_core, this.HOR);
     }
   }
 
@@ -1731,10 +2205,11 @@ export class SceneRenderer {
     const CLOUD_N = 64;
     const cloudLut = new Float32Array((CLOUD_N + 1) * 3);
     const cStops = [
-      [0.00, cTop],
-      [0.30, mix(cTop, cMid, 0.78)],
-      [0.58, cMid],
-      [0.82, cShd],
+      [0.00, mix(cTop, [255, 255, 255], 0.16)],
+      [0.24, cTop],
+      [0.50, mix(cTop, cMid, 0.75)],
+      [0.74, cMid],
+      [0.90, cShd],
       [1.00, cDep],
     ];
     for (let i = 0; i <= CLOUD_N; i++) {
@@ -1831,7 +2306,7 @@ export class SceneRenderer {
             if (!sp.mask[idx]) continue;
             const bx = xBase + sx;
             if (bx < 0 || bx >= W) continue;
-            const sh = clamp01(sp.shade[idx] + sunBias * sp.nx[idx]);
+            const sh = clamp01(sp.shade[idx] + sp.lobe[idx] + sunBias * sp.nx[idx]);
             const shPos = clamp01(sh * (1 + 0.30 * deepK));
             const li = Math.round(shPos * CLOUD_N) * 3;
             let c0 = cloudLut[li], c1 = cloudLut[li + 1], c2 = cloudLut[li + 2];
@@ -1890,6 +2365,11 @@ export class SceneRenderer {
     // Smooth 32-bit style gradients layered over the crisp cel-shaded shapes:
     // crest light on ridges, gentle altitude tint and continuous depth shading.
     const crestCol = mix(cLit, pal.mtn_rim, 0.42);
+    const rockCrackCol = mix(cDeep, pal.band, 0.28);
+    const rockHiCol = mix(cLit, pal.mtn_rim, 0.46);
+    const vegRimCol = mix(vegLit, hLight, 0.55);
+    const vegClumpLit = mix(vegLit, hLight, 0.42);
+    const vegClumpShd = mix(vegShd, cDeep, 0.40);
     const farBaseCol = pal.sky_hor;
     const hTopFront = hLight;
     const hTopBack = mix(hb, hLight, 0.45);
@@ -1907,11 +2387,57 @@ export class SceneRenderer {
         if (T.midMask[idx]) {
           const isVeg = tone >= 6;
           const altN = clamp((HOR - y) / (58 * S), 0, 1);
-          const toneMix = (altN - 0.50) * 0.22;
+          const toneMix = (altN - 0.50) * 0.20;
           if (!isVeg) {
-            const crest = 1 - smoothstep(clamp01(T.dyM[idx] / 2.4));
-            const kc = crest * 0.40;
+            // Crisp sunlit crest line (narrower and brighter than a soft haze)
+            const crest = 1 - smoothstep(clamp01(T.dyM[idx] / 1.7));
+            const kc = crest * (0.46 - 0.18 * flatWeather);
             c0 += (crestCol[0] - c0) * kc; c1 += (crestCol[1] - c1) * kc; c2 += (crestCol[2] - c2) * kc;
+            // Crisp facet boundaries and sunlit/shaded plane edges (no lines).
+            if (x > 0 && T.midMask[idx - 1]) {
+              const lt = tones[idx - 1];
+              if (lt < 6 && lt !== tone) {
+                const lit = tone === 1 || tone === 4;
+                const ec = lit ? rockHiCol : rockCrackCol;
+                const k = lit ? 0.38 : 0.32;
+                c0 += (ec[0] - c0) * k; c1 += (ec[1] - c1) * k; c2 += (ec[2] - c2) * k;
+              }
+            }
+            if (y > r0 && T.midMask[idx - W]) {
+              const ut = tones[idx - W];
+              if (ut < 6 && ut !== tone) {
+                const lit = tone === 1 || tone === 4;
+                const ec = lit ? rockHiCol : rockCrackCol;
+                const k = lit ? 0.34 : 0.24;
+                c0 += (ec[0] - c0) * k; c1 += (ec[1] - c1) * k; c2 += (ec[2] - c2) * k;
+              }
+            }
+            // Crisp cast shadow under the vegetation line
+            if (y + 1 < HOR) {
+              const dn = idx + W;
+              if (T.midMask[dn] && tones[dn] >= 6) {
+                const k = 0.40;
+                c0 += (rockCrackCol[0] - c0) * k; c1 += (rockCrackCol[1] - c1) * k; c2 += (rockCrackCol[2] - c2) * k;
+              }
+            }
+          } else {
+            // Crisp leaf-clump texture on the mountain vegetation
+            const vt = T.vegTex[idx];
+            if (vt > 0) {
+              const k = 0.18;
+              c0 += (vegClumpLit[0] - c0) * k; c1 += (vegClumpLit[1] - c1) * k; c2 += (vegClumpLit[2] - c2) * k;
+            } else if (vt < 0) {
+              const k = 0.22;
+              c0 += (vegClumpShd[0] - c0) * k; c1 += (vegClumpShd[1] - c1) * k; c2 += (vegClumpShd[2] - c2) * k;
+            }
+            // Lit foliage rim where the scrub meets the rock face above.
+            if (y > r0) {
+              const up = idx - W;
+              if (T.midMask[up] && tones[up] < 6) {
+                const k = 0.60;
+                c0 += (vegRimCol[0] - c0) * k; c1 += (vegRimCol[1] - c1) * k; c2 += (vegRimCol[2] - c2) * k;
+              }
+            }
           }
           if (toneMix > 0) {
             const k = toneMix;
@@ -1923,12 +2449,21 @@ export class SceneRenderer {
         } else if (T.hfMask[idx] || T.hbMask[idx]) {
           const isFront = !!T.hfMask[idx];
           const hdy = isFront ? T.dyF[idx] : T.dyB[idx];
-          const topK = (1 - smoothstep(clamp01(hdy / 4.2))) * 0.34;
+          const topK = (1 - smoothstep(clamp01(hdy / 2.3))) * 0.46;
           const deepK2 = smoothstep(clamp01((hdy - 2.0) / 11.0)) * 0.30;
           const hTopC = isFront ? hTopFront : hTopBack;
           const hDeepC = isFront ? hDeepFront : hDeepBack;
           c0 += (hTopC[0] - c0) * topK; c1 += (hTopC[1] - c1) * topK; c2 += (hTopC[2] - c2) * topK;
           c0 += (hDeepC[0] - c0) * deepK2; c1 += (hDeepC[1] - c1) * deepK2; c2 += (hDeepC[2] - c2) * deepK2;
+          // Crisp grove clumps on the rolling hills
+          const ht = T.hillTex[idx];
+          if (ht > 0) {
+            const k = 0.17;
+            c0 += (hTopC[0] - c0) * k; c1 += (hTopC[1] - c1) * k; c2 += (hTopC[2] - c2) * k;
+          } else if (ht < 0) {
+            const k = 0.21;
+            c0 += (hDeepC[0] - c0) * k; c1 += (hDeepC[1] - c1) * k; c2 += (hDeepC[2] - c2) * k;
+          }
         } else {
           // Far range: smooth atmospheric fade toward the horizon.
           const baseK = (1 - smoothstep(clamp01(((HOR - y) / S) / 26))) * 0.30;
@@ -2078,7 +2613,9 @@ export class SceneRenderer {
     const filled = new Uint8Array(sh * sw);
     const bestZ = new Float32Array(sh * sw).fill(-1);
     const bestNy = new Float32Array(sh * sw);
-    for (const [dx, dy, rxx, ryy] of clusters) {
+    const puffId = new Int16Array(sh * sw).fill(-1);
+    for (let ci = 0; ci < clusters.length; ci++) {
+      const [dx, dy, rxx, ryy] = clusters[ci];
       const cx = ax + dx, cy = ay + dy;
       const rx = Math.max(1.5, rxx), ry = Math.max(1.5, ryy);
       const x0 = Math.max(0, Math.floor(cx - rx)), x1 = Math.min(sw - 1, Math.ceil(cx + rx));
@@ -2094,6 +2631,7 @@ export class SceneRenderer {
             if (pz > bestZ[idx]) {
               bestZ[idx] = pz;
               bestNy[idx] = -py;
+              puffId[idx] = ci;
             }
             filled[idx] = 1;
           }
@@ -2151,7 +2689,29 @@ export class SceneRenderer {
         canopyA[idx] = inside / 4;
       }
     }
-    const tmpl = { kind, trunk, canopy, canopyA, snow, shade, sw, sh, ax, ay };
+    // Crisp overlapping lobe edges: bright rims on the lit upper-left side of
+    // each leaf cluster and dark creases where a front cluster overlaps one
+    // behind it (keeps the 32-bit shaded volume while restoring definition).
+    const lobe = new Float32Array(sh * sw);
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const idx = y * sw + x;
+        if (!filled[idx]) continue;
+        const id = puffId[idx];
+        if (id < 0) continue;
+        let adj = 0;
+        const up = y > 0 && filled[idx - sw];
+        const dn = y + 1 < sh && filled[idx + sw];
+        const lf = x > 0 && filled[idx - 1];
+        const rt = x + 1 < sw && filled[idx + 1];
+        if (up && puffId[idx - sw] >= 0 && puffId[idx - sw] !== id) adj += 0.11;
+        if (dn && puffId[idx + sw] >= 0 && puffId[idx + sw] !== id) adj -= 0.17;
+        if (lf && puffId[idx - 1] >= 0 && puffId[idx - 1] !== id) adj += 0.07;
+        if (rt && puffId[idx + 1] >= 0 && puffId[idx + 1] !== id) adj -= 0.10;
+        lobe[idx] = adj;
+      }
+    }
+    const tmpl = { kind, trunk, canopy, canopyA, snow, shade, lobe, sw, sh, ax, ay };
     this.treeTemplates.set(key, tmpl);
     return tmpl;
   }
@@ -2199,7 +2759,7 @@ export class SceneRenderer {
     // style volume inside each tree crown.
     const SHN = 40;
     const shadeLut = new Float32Array((SHN + 1) * 3);
-    const shStops = [[0, dark], [0.36, midC], [0.70, light], [0.88, rimC], [1, rimC]];
+    const shStops = [[0, dark], [0.34, midC], [0.66, light], [0.84, rimC], [1, rimC]];
     for (let i = 0; i <= SHN; i++) {
       const u = i / SHN;
       let s = 0;
@@ -2224,7 +2784,7 @@ export class SceneRenderer {
           if (xx < 0 || xx >= w) continue;
           let c;
           if (shadeMap) {
-            const sli = Math.round(clamp01(shadeMap[idx]) * SHN) * 3;
+            const sli = Math.round(clamp01(shadeMap[idx] + tmpl.lobe[idx]) * SHN) * 3;
             colTmp[0] = shadeLut[sli]; colTmp[1] = shadeLut[sli + 1]; colTmp[2] = shadeLut[sli + 2];
             c = colTmp;
           } else c = overrideColor || lut[code];
@@ -2404,7 +2964,12 @@ export class SceneRenderer {
           const d = Math.sqrt(nx * nx + ny * ny);
           const cov = clamp((1 - d) * Math.min(rx, ry) + 0.5, 0, 1);
           if (cov <= 0.01) continue;
-          const sh = clamp01(0.40 + 0.36 * (-ny) + 0.12 * (-nx) + 0.10 * (1 - d));
+          const clump = Math.sin(xx * 0.55 + yy * 0.37 + cx * 0.03) * Math.sin(yy * 0.63 - xx * 0.21 + cy * 0.05);
+          let sh = 0.38 + 0.40 * (-ny) + 0.13 * (-nx) + 0.10 * (1 - d);
+          if (clump > 0.34) sh += 0.10;
+          else if (clump < -0.36) sh -= 0.12;
+          if (ny < -0.74) sh += 0.12;
+          sh = clamp01(sh);
           const li = Math.round(sh * bushN) * 3;
           bushCol[0] = bushLut[li]; bushCol[1] = bushLut[li + 1]; bushCol[2] = bushLut[li + 2];
           if (cov >= 0.98) this._p(xx, yy, bushCol);
@@ -2840,7 +3405,7 @@ export class SceneRenderer {
   // ------------------------------------------------------------------- water
   _drawWater() {
     const { pal, cond, sun, moon, t } = this.cur;
-    const W = this.W, HOR = this.HOR, WB = this.WB, S = this.S;
+    const W = this.W, HOR = this.HOR, WB = this.WB, S = this.S, T = this.terrain;
     const hWater = WB - HOR;
     const rain = cond.rain;
 
@@ -2867,7 +3432,7 @@ export class SceneRenderer {
       // Reflection fades smoothly into the water gradient toward the shore.
       const fade = smoothstep(clamp((dep - 0.56) / 0.44 + 0.30 * rain, 0, 1));
       const invFade = 1 - fade;
-      const amp = (0.55 + 2.4 * dep) * S;
+      const amp = (0.45 + 2.15 * dep) * S;
       const glintK0 = smoothstep(clamp01((dy - 2 * S) / Math.max(1, 3 * S)));
       const phA = dy * 0.50 - t * 2.0;
       const phB = dy * 0.24 + t * 1.35;
@@ -2880,9 +3445,9 @@ export class SceneRenderer {
         const vy = clamp(srcY + ((sinFast(phC + x * 0.048) * amp * 0.45) | 0), 0, HOR - 1);
         const si = (vy * W + sx) * 3;
         const o = (y * W + x) * 3;
-        const r0 = this.buf[si] * 0.78 + wc0 * 0.22;
-        const r1 = this.buf[si + 1] * 0.78 + wc1 * 0.22;
-        const r2 = this.buf[si + 2] * 0.78 + wc2 * 0.22;
+        const r0 = this.buf[si] * 0.82 + wc0 * 0.18;
+        const r1 = this.buf[si + 1] * 0.82 + wc1 * 0.18;
+        const r2 = this.buf[si + 2] * 0.82 + wc2 * 0.18;
         let c0 = r0 * invFade + wc0 * fade;
         let c1 = r1 * invFade + wc1 * fade;
         let c2 = r2 * invFade + wc2 * fade;
@@ -2968,9 +3533,9 @@ export class SceneRenderer {
         const y = HOR + dRow;
         const x0 = Math.max(0, Math.floor(rowCx - halfW - 1));
         const x1 = Math.min(W - 1, Math.ceil(rowCx + halfW + 1));
-        const midA = 0.46 * rowK;
-        const hiA = 0.52 * rowK * clamp01((waveS + 0.2) / 0.8);
-        const soft = Math.max(1.2, 1.3 * S);
+        const midA = 0.37 * rowK;
+        const hiA = 0.43 * rowK * clamp01((waveS + 0.2) / 0.8);
+        const soft = Math.max(1.0, 1.05 * S);
         for (let x = x0; x <= x1; x++) {
           const dx = Math.abs(x + 0.5 - rowCx);
           const e = clamp((halfW - dx) / soft, 0, 1);
@@ -2985,9 +3550,9 @@ export class SceneRenderer {
           }
           // Gentle vertical bleed above/below: smooth silky shimmer, no bars.
           if (prof > 0.10) {
-            if (dRow + 1 < WB) this._blendPx(x, y + 1, body.mid, midA * prof * 0.50);
-            if (dRow > 1) this._blendPx(x, y - 1, body.mid, midA * prof * 0.26);
-            if (ce > 0.01 && dRow + 1 < WB) this._blendPx(x, y + 1, body.hi, hiA * cprof * 0.45);
+            if (dRow + 1 < WB) this._blendPx(x, y + 1, body.mid, midA * prof * 0.42);
+            if (dRow > 1) this._blendPx(x, y - 1, body.mid, midA * prof * 0.20);
+            if (ce > 0.01 && dRow + 1 < WB) this._blendPx(x, y + 1, body.hi, hiA * cprof * 0.38);
           }
         }
         // Soft horizontal glints / tongues fanning out from the column.
@@ -2996,14 +3561,49 @@ export class SceneRenderer {
           const side = bandIdx % 2 === 0 ? 1 : -1;
           const tabLen = (3.0 + 4.5 * (1.0 - u)) * S;
           const tx = rowCx + side * (halfW + 1.6 * S + tabLen * 0.5);
-          this._ellipseAA(tx, y + 0.5, Math.max(1.2, tabLen * 0.55), Math.max(0.62, 0.55 * S), body.mid, null, 0.52 * rowK);
-          this._ellipseAA(tx - side * tabLen * 0.10, y + 0.5, Math.max(0.8, tabLen * 0.25), Math.max(0.52, 0.40 * S), body.hi, null, 0.34 * rowK);
+          this._ellipseAA(tx, y + 0.5, Math.max(1.2, tabLen * 0.55), Math.max(0.62, 0.55 * S), body.mid, null, 0.42 * rowK);
+          this._ellipseAA(tx - side * tabLen * 0.10, y + 0.5, Math.max(0.8, tabLen * 0.25), Math.max(0.52, 0.40 * S), body.hi, null, 0.28 * rowK);
+        }
+      }
+
+      // Crisp 4-point star glints sparkling along the light path (clear
+      // weather): bright cores + AA cross arms over the soft column.
+      const clearK = clamp01(1 - cond.rain * 1.2 - cond.fog * 0.7) * clamp01((body.vis - 0.12) / 0.72);
+      if (clearK > 0.03) {
+        const starC = lin2(body.hi, 0.62, [255, 255, 255], 0.38);
+        const nGlint = 24;
+        for (let i = 0; i < nGlint; i++) {
+          const rr = (i * 0.61803398875 + 0.13) % 1;
+          const u = 0.17 + 0.80 * rr;
+          const dRow = Math.round(u * hWater);
+          const y = HOR + dRow;
+          if (y <= HOR + 2 || y >= WB - 2) continue;
+          const baseHw = body.bodyR * 0.65 * (1.0 - 0.45 * u) + (2.0 + 9.0 * Math.pow(u, 0.85)) * S;
+          const colHalf = baseHw * Math.min(1.0, 0.48 + 0.62 * body.vis);
+          const wobX = Math.sin((dRow / S) * 0.55 - t * 1.5) * (0.6 + 1.8 * u) * S;
+          const off = Math.sin(i * 2.39 + 0.7) * colHalf * (0.35 + 0.85 * ((i * 0.37 + 0.11) % 1));
+          const x = body.cx + wobX + off;
+          if (x < 3 * S || x > W - 3 * S) continue;
+          const xi = clamp(Math.round(x), 0, W - 1);
+          if (y >= T.waterLimitY[xi] - 1.4 * S) continue;
+          const pulse = 0.45 + 0.55 * Math.pow(0.5 + 0.5 * Math.sin(t * (1.5 + (i % 4) * 0.38) + i * 1.7), 1.6);
+          const a = pulse * clearK;
+          if (a < 0.07) continue;
+          const size = (0.88 + 0.66 * ((i * 0.73 + 0.2) % 1)) * S * (0.78 + 0.56 * pulse);
+          this._glow(x, y, Math.max(2.6, size * 2.9), body.hi, 0.28 * a, true);
+          this._lineAA(x - size * 1.85, y, x + size * 1.85, y, starC, Math.max(0.78, 0.64 * S), 0.92 * a);
+          this._lineAA(x, y - size * 1.35, x, y + size * 1.35, starC, Math.max(0.78, 0.64 * S), 0.92 * a);
+          this._lineAA(x - size * 0.72, y - size * 0.72, x + size * 0.72, y + size * 0.72, starC, Math.max(0.6, 0.42 * S), 0.55 * a);
+          this._lineAA(x - size * 0.72, y + size * 0.72, x + size * 0.72, y - size * 0.72, starC, Math.max(0.6, 0.42 * S), 0.55 * a);
+          this._dotAA(x, y, Math.max(0.8, 0.72 * S), starC, a, [255, 255, 255]);
         }
       }
     }
 
-    // 5. Soft water ripples: short rounded shimmer ovals with gentle alpha
-    for (const rp of this.ripples) {
+    // 5. Soft water ripples + crisp glints on the brightest ones
+    const glintHi = lin2(pal.water_light, 0.7, [255, 255, 255], 0.3);
+    for (let ri = 0; ri < this.ripples.length; ri++) {
+      const rp = this.ripples[ri];
       const dRow = rp.y - HOR;
       if (dRow < 2 || dRow >= hWater - 2) continue;
       const st = Math.sin(t * rp.speed + rp.phase);
@@ -3015,10 +3615,18 @@ export class SceneRenderer {
       const len = Math.max(2, rp.len);
       const rx = Math.min(4.6 * S, len * 0.62) * (0.85 + 0.25 * k);
       const ry = Math.max(0.70, (0.56 + 0.15 * k) * S);
+      const cx = rp.x + len * 0.5;
       const cy = rp.y + 0.5 + Math.sin(rp.phase * 2.3) * 0.4;
-      this._ellipseAA(rp.x + len * 0.5, cy, rx, ry, col, shade, (bright ? 0.34 : 0.19) * k);
-      if (bright && S >= 1.4) {
-        this._ellipseAA(rp.x + len * 0.46, cy - 0.22 * S, rx * 0.42, Math.max(0.52, ry * 0.38), [255, 252, 238], null, 0.24 * k);
+      this._ellipseAA(cx, cy, rx, ry, col, shade, (bright ? 0.34 : 0.19) * k);
+      if (bright) {
+        // Crisp thin highlight line on the ripple crest.
+        this._lineAA(cx - rx * 0.72, cy - ry * 0.35, cx + rx * 0.52, cy - ry * 0.35, glintHi, Math.max(0.6, 0.46 * S), 0.52 * k);
+        if ((ri % 2 === 0 || ri % 5 === 1) && k > 0.42) {
+          const arm = (1.05 + 0.65 * k) * S;
+          this._lineAA(cx - arm * 1.4, cy - ry * 0.35, cx + arm * 1.4, cy - ry * 0.35, glintHi, Math.max(0.7, 0.55 * S), 0.78 * k);
+          this._lineAA(cx, cy - ry * 0.35 - arm * 0.8, cx, cy - ry * 0.35 + arm * 0.8, glintHi, Math.max(0.7, 0.55 * S), 0.78 * k);
+          this._dotAA(cx, cy - ry * 0.35, Math.max(0.7, 0.55 * S), [255, 255, 255], 0.88 * k);
+        }
       }
     }
   }
@@ -3087,8 +3695,9 @@ export class SceneRenderer {
     this._drawGarden();
     // 3. Single boat actor (tied, crossing, fishing or pomodoro trip) + wake
     this._drawBoatActor();
-    // 4. Occasional fish jump with clean ripple rings
+    // 4. Occasional fish jump with clean ripple rings + foreground lily pads
     this._drawFish();
+    this._drawLilyPads();
   }
 
   _rippleRing(sx, sy, prog, ringHi, ringLo, dashed = true, scale = 1) {
@@ -4263,6 +4872,192 @@ export class SceneRenderer {
     this._lineAA(cx - 0.72 * S, hTop - 0.55 * S, cx + 0.72 * S, hTop - 0.55 * S, lin2(hatCol, 0.55, mul(hatCol, 0.7), 0.45), Math.max(0.6, 0.45 * S), 0.55);
   }
 
+  // Lily pads with crisp rims, veins, V-notches and occasional lotus blooms.
+  _drawLilyPads() {
+    if (!this.lilies || !this.lilies.length) return;
+    const { pal, nightW, t } = this.cur;
+    const S = this.S;
+    const padDark = lin2(pal.tree_dark, 0.68, pal.water_mid, 0.32);
+    const padMid = lin2(pal.tree_mid, 0.62, pal.hill_light, 0.38);
+    const padLit = lin2(pal.tree_light, 0.45, pal.hill_light, 0.55);
+    const padHi = lin2(pal.tree_rim, 0.48, pal.hill_light, 0.52);
+    const waterC = mix(pal.water_mid, pal.water_near, 0.45);
+    const nightDim = clamp01((nightW - 0.35) / 0.5);
+    const petalBase = lin2(pal.cloud_top, 0.75, pal.sky_hor, 0.25);
+    const petalMid = mix(petalBase, pal.band, 0.38 * nightDim);
+    const petalEdge = lin2(petalMid, 0.55, pal.house_window_lit, 0.45);
+    const petalHi = lin2(petalMid, 0.5, pal.cloud_top, 0.5);
+    for (const lp of this.lilies) {
+      const bob = Math.sin(t * 0.85 + lp.phase) * 0.20 * S;
+      const cx = lp.x, cy = lp.y + bob, rx = lp.rx, ry = lp.ry;
+      // Soft dark pad shadow on the water below.
+      this._ellipseAA(cx, cy + ry * 0.58, rx * 0.92, ry * 0.62, padDark, null, 0.34);
+      this._ellipseAA(cx, cy, rx, ry, padMid, padDark, 0.97, 0);
+      // Crisp upper rim + radial veins.
+      this._lineAA(cx - rx * 0.70, cy - ry * 0.12, cx - rx * 0.26, cy - ry * 0.66, padHi, Math.max(0.65, 0.55 * S), 0.74);
+      this._lineAA(cx + rx * 0.28, cy - ry * 0.64, cx + rx * 0.72, cy - ry * 0.12, padLit, Math.max(0.6, 0.45 * S), 0.52);
+      for (let k = -2; k <= 2; k++) {
+        const a = lp.notch + Math.PI + k * 0.42;
+        this._lineAA(cx, cy, cx + Math.cos(a) * rx * 0.82, cy + Math.sin(a) * ry * 0.82, padLit, Math.max(0.5, 0.38 * S), 0.34);
+      }
+      // V-shaped cut showing the water through the pad.
+      const na = lp.notch;
+      this._lineAA(cx, cy, cx + Math.cos(na) * rx * 1.02, cy + Math.sin(na) * ry * 0.95, waterC, Math.max(0.7, 0.55 * S), 0.88);
+      this._lineAA(cx, cy, cx + Math.cos(na + 0.18) * rx * 0.92, cy + Math.sin(na + 0.18) * ry * 0.95, waterC, Math.max(0.58, 0.42 * S), 0.74);
+      this._dotAA(cx, cy, Math.max(0.65, 0.45 * S), padHi, 0.72);
+      if (lp.flower) {
+        const fx = cx + rx * 0.15, fy = cy - ry * 0.72;
+        // Warmed lotus: back petals, front petals, golden heart.
+        for (let k = 0; k < 6; k++) {
+          const ang = -Math.PI / 2 + (k - 2.5) * 0.50;
+          this._ellipseAA(fx + Math.cos(ang) * 0.92 * S, fy + Math.sin(ang) * 0.56 * S,
+            Math.max(1.15, 1.02 * S), Math.max(0.62, 0.48 * S), petalMid, petalEdge, 0.96, ang);
+        }
+        for (let k = 0; k < 4; k++) {
+          const ang = -Math.PI / 2 + (k - 1.5) * 0.48;
+          this._ellipseAA(fx + Math.cos(ang) * 0.58 * S, fy + Math.sin(ang) * 0.42 * S + 0.12 * S,
+            Math.max(0.92, 0.78 * S), Math.max(0.55, 0.42 * S), petalHi, petalMid, 0.97, ang);
+        }
+        this._dotAA(fx, fy + 0.10 * S, Math.max(0.65, 0.48 * S), pal.sun_body, 0.95, pal.sun_core);
+      }
+    }
+  }
+
+  // Foreground meadow: crisp grass tufts, broad corner leaves and flowers.
+  _drawForegroundFlora(t, windEff, nightW) {
+    const { pal } = this.cur;
+    const S = this.S, W = this.W;
+    const ink = lin2(pal.band, 0.70, pal.tree_dark, 0.30);
+    const dark = lin2(pal.band, 0.46, pal.tree_dark, 0.54);
+    const mid = lin2(pal.band, 0.22, pal.tree_mid, 0.78);
+    const mid2 = lin2(pal.tree_mid, 0.74, pal.tree_light, 0.26);
+    const lit = lin2(pal.tree_light, 0.64, pal.hill_light, 0.36);
+    const hi = lin2(pal.tree_rim, 0.52, pal.hill_light, 0.48);
+
+    // 0. Low broad-leaf ground cover on the bank front.
+    for (const cv of this.fgCover) {
+      const sw = Math.sin(t * 1.05 + cv.phase) * windEff * 0.14 * S;
+      for (const lf of cv.leaves) {
+        const ang = lf.ang + sw / Math.max(0.5, lf.len);
+        const cx = cv.x + Math.cos(ang) * lf.len * 0.55;
+        const cy = cv.y + Math.sin(ang) * lf.len * 0.50;
+        const litC = lf.tone > 0.52 ? mid2 : (lf.tone > 0.24 ? mid : dark);
+        const shadeC = lf.tone > 0.36 ? dark : ink;
+        this._ellipseAA(cx, cy, Math.max(1.5, lf.len * 0.62), Math.max(1.0, lf.w), litC, shadeC, 0.96, ang);
+        this._lineAA(cv.x, cv.y, cv.x + Math.cos(ang) * lf.len * 0.9, cv.y + Math.sin(ang) * lf.len * 0.86, mid2, Math.max(0.55, 0.4 * S), 0.55);
+        this._lineAA(cx - Math.sin(ang) * lf.w * 0.4 - Math.cos(ang) * lf.len * 0.30,
+          cy + Math.cos(ang) * lf.w * 0.4 - Math.sin(ang) * lf.len * 0.30,
+          cx - Math.sin(ang) * lf.w * 0.4 + Math.cos(ang) * lf.len * 0.28,
+          cy + Math.cos(ang) * lf.w * 0.4 + Math.sin(ang) * lf.len * 0.28, hi, Math.max(0.55, 0.36 * S), 0.65);
+      }
+    }
+
+    // 0b. Tall corner reeds/sedges with a few crisp cattail heads.
+    for (const cl of this.fgTallReeds) {
+      const cSway = Math.sin(t * 1.25 + cl.phase) * windEff * 0.80 * S;
+      for (const bl of cl.blades) {
+        const bx = cl.x + bl.dx;
+        if (bx < -3 * S || bx > W + 3 * S) continue;
+        const by = cl.baseY;
+        const tipX = bx + bl.lean + cSway * (0.75 + bl.h * 0.012);
+        const tipY = by - bl.h;
+        const mx = bx + (tipX - bx) * 0.42;
+        const my = by + (tipY - by) * 0.58;
+        const bodyC = bl.tone < 0.30 ? ink : (bl.tone < 0.68 ? dark : mid);
+        const edgeC = bl.tone < 0.42 ? mid : (bl.tone < 0.78 ? mid2 : lit);
+        const w = bl.w;
+        this._lineAA(bx, by, mx, my, ink, w, 0.97);
+        this._lineAA(mx, my, tipX, tipY, bodyC, Math.max(0.8, w * 0.82), 0.96);
+        this._lineAA(mx - 0.28 * S, my, tipX - 0.26 * S, tipY, edgeC, Math.max(0.6, w * 0.45), bl.tone > 0.35 ? 0.74 : 0.48);
+        if (bl.head) {
+          // Cattail spike: shaded capsule + bright edge and warm tip glint.
+          const hx = mx + (tipX - mx) * 0.78, hy = my + (tipY - my) * 0.78;
+          const hh = Math.max(2.4, 2.6 * S), hw = Math.max(1.15, 0.95 * S);
+          const rot = Math.atan2(tipX - mx, -(tipY - my));
+          this._ellipseAA(hx, hy, hw, hh, lin2(pal.house_trim, 0.60, pal.tree_mid, 0.40), lin2(pal.band, 0.78, pal.tree_dark, 0.22), 0.97, rot);
+          this._lineAA(hx - hw * 0.35, hy - hh * 0.72, hx - hw * 0.35, hy + hh * 0.72, hi, Math.max(0.55, 0.42 * S), 0.62);
+          this._dotAA(hx + hw * 0.15, hy - hh * 0.55, Math.max(0.55, 0.4 * S), pal.sun_body, 0.42);
+        }
+      }
+    }
+
+    // 1. Grass tufts (sorted back-to-front at init).
+    for (const cl of this.fgGrass) {
+      const cSway = Math.sin(t * 1.35 + cl.phase) * windEff * 0.55 * S;
+      for (const bl of cl.blades) {
+        const bx = cl.x + bl.dx;
+        if (bx < -2 * S || bx > W + 2 * S) continue;
+        const by = cl.baseY;
+        const tipX = bx + bl.lean + cSway * (0.7 + bl.h * 0.01);
+        const tipY = by - bl.h;
+        const mx = bx + (tipX - bx) * bl.curve;
+        const my = by - bl.h * (0.55 + 0.15 * bl.curve);
+        const baseDarkC = bl.tone < 0.35 ? ink : dark;
+        const bodyC = bl.tone < 0.55 ? dark : mid;
+        const edgeC = bl.tone < 0.70 ? mid2 : lit;
+        const w = bl.w;
+        this._lineAA(bx, by, mx, my, baseDarkC, w, 0.96);
+        this._lineAA(mx, my, tipX, tipY, bodyC, Math.max(0.75, w * 0.82), 0.95);
+        if (bl.h > 2.4 * S) {
+          this._lineAA(mx + 0.20 * S, my, tipX + 0.18 * S, tipY, edgeC, Math.max(0.55, w * 0.46), bl.tone > 0.45 ? 0.68 : 0.42);
+        }
+      }
+    }
+
+    // 2. Broad-leaf corner rosettes in front of the grass (layered leaves).
+    for (const ros of this.fgRosettes) {
+      const sway = Math.sin(t * 1.15 + ros.x * 0.011) * windEff * 0.30 * S;
+      for (const lf of ros.leaves) {
+        const ang = lf.ang + (sway / Math.max(0.001, lf.len)) * 0.8;
+        const ca = Math.cos(ang), sa = Math.sin(ang);
+        const tipX = ros.x + ca * lf.len + Math.cos(ang + 1.2) * lf.droop;
+        const tipY = ros.baseY + sa * lf.len + Math.sin(ang + 0.2) * lf.droop * 0.4 + Math.abs(lf.droop) * 0.15;
+        const midX = (ros.x + tipX) * 0.5, midY = (ros.baseY + tipY) * 0.5;
+        const lenPx = Math.hypot(tipX - ros.x, tipY - ros.baseY);
+        const rot = Math.atan2(tipY - ros.baseY, tipX - ros.x);
+        const litC = lf.tone > 0.66 ? mid2 : (lf.tone > 0.30 ? mid : dark);
+        const bodyC = lf.tone > 0.55 ? mid : dark;
+        const shadeC = lf.tone > 0.42 ? dark : ink;
+        this._ellipseAA(midX, midY, Math.max(2.2, lenPx * 0.53), lf.width, litC, shadeC, 0.98, rot);
+        this._lineAA(ros.x + ca * lf.len * 0.10, ros.baseY + sa * lf.len * 0.10,
+          ros.x + ca * lf.len * 0.88, ros.baseY + sa * lf.len * 0.88, bodyC, Math.max(0.7, 0.5 * S), 0.62);
+        // Crisp lit leaf edge + glossy ridge.
+        this._lineAA(ros.x + ca * lf.len * 0.16, ros.baseY + sa * lf.len * 0.16 - lf.width * 0.38,
+          ros.x + ca * lf.len * 0.82, ros.baseY + sa * lf.len * 0.82 - lf.width * 0.46, hi, Math.max(0.65, 0.46 * S), 0.78);
+        this._lineAA(ros.x + ca * lf.len * 0.26, ros.baseY + sa * lf.len * 0.26 - lf.width * 0.25,
+          ros.x + ca * lf.len * 0.60, ros.baseY + sa * lf.len * 0.60 - lf.width * 0.30, lit, Math.max(0.55, 0.38 * S), 0.50);
+      }
+    }
+
+    // 3. Small meadow flowers on stems (dimmed slightly at night).
+    const nightDim = clamp01((nightW - 0.35) / 0.5);
+    let fWhite = lin2(pal.cloud_top, 0.80, pal.sky_hor, 0.20);
+    let fYellow = pal.sun_body;
+    let fPink = lin2(pal.cloud_top, 0.62, [238, 143, 170], 0.38);
+    fWhite = lin2(fWhite, 0.62, pal.band, 0.38 * nightDim);
+    fYellow = lin2(fYellow, 0.62, pal.band, 0.38 * nightDim);
+    fPink = lin2(fPink, 0.62, pal.band, 0.38 * nightDim);
+    const fPinkSh = lin2(fPink, 0.50, pal.sky_low, 0.50);
+    const fWhiteSh = lin2(fWhite, 0.55, dark, 0.45);
+    const fYellowSh = lin2(fYellow, 0.55, pal.sun_body, 0.45);
+    for (const fl of this.fgFlowers) {
+      const sw = Math.sin(t * 1.6 + fl.phase) * windEff * 0.35 * S;
+      const tx = fl.x + fl.lean + sw;
+      const ty = fl.baseY - fl.stemH;
+      this._lineAA(fl.x, fl.baseY, tx, ty, dark, Math.max(0.8, 0.6 * S), 0.95);
+      this._lineAA(fl.x + 0.25 * S, fl.baseY, tx + 0.25 * S, ty, mid2, Math.max(0.5, 0.38 * S), 0.55);
+      const petalC = fl.kind === 0 ? fWhite : (fl.kind === 1 ? fYellow : fPink);
+      const petalEdge = fl.kind === 0 ? fWhiteSh : (fl.kind === 1 ? fYellowSh : fPinkSh);
+      const rr = fl.size;
+      for (let k = 0; k < 5; k++) {
+        const ang = -Math.PI / 2 + (k * Math.PI * 2) / 5 + 0.2;
+        this._ellipseAA(tx + Math.cos(ang) * rr * 0.82, ty + Math.sin(ang) * rr * 0.66,
+          Math.max(0.85, rr * 0.66), Math.max(0.58, rr * 0.42), petalC, petalEdge, 0.96, ang);
+      }
+      this._dotAA(tx, ty, Math.max(0.62, rr * 0.45), pal.sun_body, 0.95, pal.sun_core);
+    }
+  }
+
   // -------------------------------------------------------------- foreground
   _drawForeground() {
     const { pal, cond, sun, nightW, t, amb } = this.cur;
@@ -4310,17 +5105,19 @@ export class SceneRenderer {
       }
     }
 
-    // 2. Bank: clean dark silhouette with a smooth gradient into deeper navy
+    // 2. Bank: dark silhouette with a smooth gradient into deeper navy and a
+    // subtle green-teal top edge that blends into the meadow above.
     const bankDeep = mul(bandC, 0.72);
+    const bankTopC = lin2(bandC, 0.66, pal.tree_mid, 0.34);
     for (let x = 0; x < W; x++) {
       const top = T.fgTop[x];
       const span = Math.max(1, H - top);
       let o = (top * W + x) * 3;
       for (let y = top; y < H; y++, o += W * 3) {
         const k = smoothstep(clamp01((y - top) / span));
-        let c0 = bandC[0] + (bankDeep[0] - bandC[0]) * k;
-        let c1 = bandC[1] + (bankDeep[1] - bandC[1]) * k;
-        let c2 = bandC[2] + (bankDeep[2] - bandC[2]) * k;
+        let c0 = bankTopC[0] + (bankDeep[0] - bankTopC[0]) * k;
+        let c1 = bankTopC[1] + (bankDeep[1] - bankTopC[1]) * k;
+        let c2 = bankTopC[2] + (bankDeep[2] - bankTopC[2]) * k;
         if (y === top && y > 0) {
           const cov = clamp(1 - (T.fgTopF[x] - top), 0, 1);
           if (cov < 0.995) {
@@ -4356,17 +5153,20 @@ export class SceneRenderer {
     // 4. Spaced blades and thin cattails
     const gust = amb ? amb.windBoost : 0;
     const windEff = 0.45 + 1.75 * Math.min(1, cond.wind + gust);
-    const reedC = lin2(bandC, 0.86, pal.tree_dark, 0.14);
-    const reedHi = lin2(bandC, 0.70, pal.tree_mid, 0.30);
+    const reedInk = lin2(bandC, 0.72, pal.tree_dark, 0.28);
+    const reedC = lin2(bandC, 0.42, pal.tree_dark, 0.58);
+    const reedMid = lin2(bandC, 0.25, pal.tree_mid, 0.75);
+    const reedHi = lin2(pal.tree_light, 0.58, pal.hill_light, 0.42);
     for (const r of this.reeds) {
       const sway = Math.sin(t * 1.55 + r.phase) * r.amp * windEff * 0.75 * S;
       const tx = r.x + r.lean0 + sway;
       const ty = r.base - r.h;
-      // Tapered blade: AA curve with a lit upper edge.
+      // Tapered two-tone blade: deep ink base, green body, crisp lit edge.
       const mx = r.x + (tx - r.x) * 0.45, my = r.base + (ty - r.base) * 0.58;
-      this._lineAA(r.x, r.base, mx, my, bandC, Math.max(1.0, 1.05 * S), 0.96);
-      this._lineAA(mx, my, tx, ty, bandC, Math.max(0.85, 0.85 * S), 0.92);
-      if (S >= 1.5) this._lineAA(mx - 0.45 * S, my, tx - 0.35 * S, ty, reedHi, 0.6 * S, 0.38);
+      this._lineAA(r.x, r.base, mx, my, reedC, Math.max(1.0, 1.05 * S), 0.96);
+      this._lineAA(mx, my, tx, ty, reedMid, Math.max(0.85, 0.85 * S), 0.94);
+      this._lineAA(r.x + 0.18 * S, r.base, mx + 0.16 * S, my, reedInk, Math.max(0.65, 0.52 * S), 0.45);
+      if (S >= 1.15 && r.h > 3.2 * S) this._lineAA(mx - 0.35 * S, my, tx - 0.30 * S, ty, reedHi, Math.max(0.55, 0.34 * S), 0.55);
     }
     const spikeLen = Math.max(5, 5.5 * S);
     const spikeOff = Math.max(2, 2.0 * S);
@@ -4383,14 +5183,21 @@ export class SceneRenderer {
       const fracH = (by - hMid) / Math.max(1, ch);
       const hx = bx + (tipX - bx) * fracH;
       const rot = Math.atan2(tipX - bx, Math.max(1, by - tipY));
-      this._ellipseAA(hx, hMid, hW, hH, reedC, mul(bandC, 0.70), 0.96, rot);
-      if (hW > 1.05) this._lineAA(hx - hW * 0.30, headTop + 0.6, hx - hW * 0.30, headBot - 0.6, reedHi, 0.55 * S, 0.45);
-      const leafX = bx + (ct.lean0 >= 0 ? 3.2 * S : -3.2 * S) + sway * 0.5;
-      const leafY = by - ch * 0.58;
-      const lmx = bx + (leafX - bx) * 0.5, lmy = by + (leafY - by) * 0.72;
-      this._lineAA(bx, by, lmx, lmy, bandC, Math.max(0.95, 0.95 * S), 0.92);
-      this._lineAA(lmx, lmy, leafX, leafY, bandC, Math.max(0.8, 0.8 * S), 0.88);
+      const headLit = lin2(pal.house_trim, 0.62, pal.tree_mid, 0.38);
+      const headDark = lin2(pal.band, 0.78, pal.tree_dark, 0.22);
+      this._ellipseAA(hx, hMid, hW, hH, headLit, headDark, 0.96, rot);
+      if (hW > 1.05) this._lineAA(hx - hW * 0.30, headTop + 0.6, hx - hW * 0.30, headBot - 0.6, reedHi, Math.max(0.55, 0.5 * S), 0.55);
+      if (hW > 1.05) this._dotAA(hx - hW * 0.28, headTop + 0.9 * S, Math.max(0.5, 0.4 * S), pal.sun_body, 0.35);
+      for (const dirSign of [1, -1]) {
+        const leafX = bx + ((ct.lean0 >= 0 ? 3.2 * S : -3.2 * S) * dirSign + (dirSign < 0 ? -1.2 * S : 1.2 * S)) + sway * 0.5 * dirSign;
+        const leafY = by - ch * (dirSign > 0 ? 0.58 : 0.42);
+        const lmx = bx + (leafX - bx) * 0.5, lmy = by + (leafY - by) * 0.72;
+        this._lineAA(bx, by, lmx, lmy, reedC, Math.max(0.95, 0.92 * S), 0.93);
+        this._lineAA(lmx, lmy, leafX, leafY, reedMid, Math.max(0.8, 0.76 * S), 0.9);
+        if (S >= 1.15) this._lineAA(lmx - 0.18 * S, lmy, leafX - 0.16 * S, leafY, reedHi, Math.max(0.55, 0.36 * S), 0.45);
+      }
     }
+    this._drawForegroundFlora(t, windEff, nightW);
 
     // 5. Daytime birds (sun only)
     if (sun && cond.rain < 0.08 && cond.snow < 0.08 && cond.fog < 0.6) {
@@ -4974,7 +5781,7 @@ export class SceneRenderer {
       for (let seg = 0; seg < segs; seg++) {
         const f0 = seg / segs, f1 = (seg + 1) / segs;
         const a = Math.pow(1 - f0, 1.7) * fade;
-        const c0 = lin2(tailDim, tailMid, clamp01(1 - f0 * 2.2));
+        const c0 = mix(tailDim, tailMid, clamp01(1 - f0 * 2.2));
         const c = f0 < 0.18 ? lin2(c0, 0.55, starC, 0.45) : c0;
         this._lineAA(
           hx - ux * trail * f0, hy - uy * trail * f0,
