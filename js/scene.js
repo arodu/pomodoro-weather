@@ -3627,85 +3627,342 @@ export class SceneRenderer {
     }
   }
 
+  // Detailed 32-bit fisherman palette: warm straw hat, linen shirt, denim
+  // overalls, skin tones, leather boots and a red neckerchief, dimmed/cooled
+  // for night/storm palettes while keeping readable warm accents.
+  _fisherColors(pal) {
+    const nightW = clamp01(this.cur.nightW || 0);
+    const lum = (pal.house_lit[0] + pal.house_lit[1] + pal.house_lit[2]) / (255 * 3);
+    const palDim = clamp(lum / 0.91, 0.58, 1.0);
+    const tone = (base) => {
+      const dim = palDim * (1 - 0.26 * nightW);
+      const lit = [base[0] * dim, base[1] * dim, base[2] * dim];
+      const target = [
+        pal.water_mid[0] * 0.9 + base[0] * 0.25,
+        pal.water_mid[1] * 0.9 + base[1] * 0.25,
+        pal.water_mid[2] * 0.9 + base[2] * 0.25,
+      ];
+      return mix(lit, target, 0.54 * nightW);
+    };
+    const straw = tone([236, 206, 132]);
+    const strawHi = mix(straw, tone([255, 247, 216]), 0.42);
+    const strawShade = mul(straw, 0.62);
+    const skin = tone([228, 173, 124]);
+    const skinHi = mix(skin, tone([255, 233, 206]), 0.42);
+    const skinShade = mul(skin, 0.68);
+    const shirt = tone([242, 234, 216]);
+    const shirtHi = mix(shirt, tone([255, 252, 240]), 0.36);
+    const shirtShade = mul(shirt, 0.66);
+    const scarf = tone([198, 84, 62]);
+    const scarfShade = mul(scarf, 0.64);
+    const hair = tone([82, 58, 44]);
+    const beard = tone([182, 168, 150]);
+    const beardShade = mul(beard, 0.66);
+    const denim = lin2(pal.water_mid, 0.56, [58, 96, 126], 0.44);
+    const denimLit = lin2(denim, 0.60, pal.cloud_top, 0.40);
+    const denimShade = mul(denim, 0.60);
+    const boot = tone([106, 74, 52]);
+    const bootHi = mix(boot, tone([232, 196, 154]), 0.38);
+    const bootShade = mul(boot, 0.60);
+    return {
+      straw, strawHi, strawShade, ribbon: tone([108, 70, 48]),
+      skin, skinHi, skinShade,
+      shirt, shirtHi, shirtShade,
+      scarf, scarfShade,
+      hair, hairShade: mul(hair, 0.62),
+      beard, beardShade,
+      denim, denimLit, denimShade,
+      boot, bootHi, bootShade,
+      eye: tone([42, 30, 26]),
+      gold: mix(pal.house_window_lit, [255, 246, 212], 0.28),
+    };
+  }
+
+  // 32-bit fisherman bust: straw hat, face with grey beard, linen shirt with
+  // red neckerchief, denim bib overalls with brass buttons, and shaded arms
+  // posed for fishing (rod hand), rowing (oar hand) or resting on his lap.
+  _drawFisherman(cx, baseY, opts = {}) {
+    const S = this.S;
+    const pal = this.cur.pal;
+    const C = this._fisherColors(pal);
+    const facing = opts.facing || 1;
+    const fishing = !!opts.fishing;
+    const rowing = !!opts.rowing;
+    const oarAng = opts.oarAng || 0;
+    const hipY = baseY - 0.10 * S;
+    const torsoH = 3.15 * S;
+    const torsoW = 1.08 * S;
+    const tCy = hipY - torsoH * 0.52;
+    const shY = hipY - torsoH * 0.80;
+    const shFrontX = cx + facing * torsoW * 0.72;
+    const shBackX = cx - facing * torsoW * 0.72;
+
+    let nearHand, farHand, nearElbow, farElbow;
+    if (fishing) {
+      const hx = opts.hand ? opts.hand.x : cx + facing * 2.30 * S;
+      const hy = opts.hand ? opts.hand.y : hipY - 2.15 * S;
+      nearHand = { x: hx, y: hy };
+      farHand = { x: hx + facing * 0.90 * S, y: hy - 0.34 * S };
+      nearElbow = { x: (shFrontX + hx) * 0.5 + facing * 0.28 * S, y: (shY + hy) * 0.5 + 0.95 * S };
+      farElbow = { x: (shBackX + farHand.x) * 0.5 + facing * 0.08 * S, y: (shY + farHand.y) * 0.5 + 0.80 * S };
+    } else if (rowing) {
+      const hx = opts.hand ? opts.hand.x : cx + facing * 1.10 * S;
+      const hy = opts.hand ? opts.hand.y : hipY - 1.95 * S + Math.sin(oarAng) * 0.55 * S;
+      nearHand = { x: hx, y: hy };
+      farHand = { x: hx + facing * 0.35 * S, y: hy - 0.42 * S };
+      nearElbow = { x: shFrontX + facing * 0.55 * S, y: hipY - 1.55 * S + Math.sin(oarAng) * 0.3 * S };
+      farElbow = { x: shBackX + facing * 0.15 * S, y: hipY - 1.62 * S + Math.sin(oarAng) * 0.25 * S };
+    } else {
+      nearHand = { x: cx + facing * torsoW * 0.30, y: hipY - 0.82 * S };
+      farHand = { x: cx - facing * torsoW * 0.30, y: hipY - 0.78 * S };
+      nearElbow = { x: shFrontX + facing * 0.30 * S, y: hipY - 1.55 * S };
+      farElbow = { x: shBackX - facing * 0.30 * S, y: hipY - 1.52 * S };
+    }
+    const armW = Math.max(1.25, 0.68 * S);
+    const drawArm = (sx, sy, ex, ey, hx, hy, near) => {
+      const slv = near ? C.shirt : C.shirtShade;
+      const slvHi = near ? C.shirtHi : C.shirt;
+      const sk = near ? C.skin : C.skinShade;
+      const skHi = near ? C.skinHi : C.skin;
+      this._lineAA(sx, sy, ex, ey, slv, armW, 0.98);
+      this._lineAA(sx - 0.20 * S, sy - 0.18 * S, ex - 0.16 * S, ey - 0.14 * S, slvHi, Math.max(0.55, 0.32 * S), near ? 0.55 : 0.32);
+      this._ellipseAA(ex, ey, Math.max(1.0, 0.44 * S), Math.max(0.85, 0.38 * S), slvHi, slv, 0.96, 0);
+      this._lineAA(ex, ey, hx, hy, sk, Math.max(1.05, 0.56 * S), 0.98);
+      this._lineAA(ex - 0.12 * S, ey - 0.15 * S, hx - 0.1 * S, hy - 0.13 * S, skHi, Math.max(0.5, 0.26 * S), near ? 0.58 : 0.32);
+      this._ellipseAA(hx, hy, Math.max(1.02, 0.46 * S), Math.max(0.92, 0.41 * S), skHi, sk, 0.98, 0);
+    };
+    drawArm(shBackX, shY, farElbow.x, farElbow.y, farHand.x, farHand.y, false);
+
+    // Shirt torso, bib overalls, straps, brass buttons and waist seam.
+    this._ellipseAA(cx, tCy, torsoW, torsoH * 0.54, C.shirtHi, C.shirtShade, 1, 0);
+    this._ellipseAA(cx + facing * torsoW * 0.18, tCy + torsoH * 0.06, torsoW * 0.82, torsoH * 0.48, C.shirt, C.shirtShade, 0.55, 0);
+    this._ellipseAA(cx, hipY - 0.82 * S, torsoW * 1.04, 1.02 * S, C.denim, C.denimShade, 1, 0);
+    this._ellipseAA(cx + facing * 0.06 * S, tCy - 0.12 * S, torsoW * 0.66, torsoH * 0.34, C.denimLit, C.denim, 1, 0);
+    const bibTopY = tCy - torsoH * 0.43;
+    const strapW = Math.max(1.0, 0.40 * S);
+    for (const side of [-1, 1]) {
+      this._lineAA(cx + side * torsoW * 0.36, bibTopY + 0.12 * S, cx + side * torsoW * 0.52, hipY - torsoH * 0.90, C.denimLit, strapW, 0.95);
+      this._lineAA(cx + side * torsoW * 0.36 - 0.1 * S, bibTopY + 0.16 * S, cx + side * torsoW * 0.50, hipY - torsoH * 0.90, C.denim, Math.max(0.45, 0.18 * S), 0.55);
+      this._dotAA(cx + side * torsoW * 0.34, bibTopY + 0.16 * S, Math.max(0.62, 0.33 * S), C.gold, 0.96, C.strawHi);
+    }
+    this._lineAA(cx - torsoW * 0.24 + facing * 0.04 * S, bibTopY + 0.62 * S, cx + torsoW * 0.24 + facing * 0.04 * S, bibTopY + 0.62 * S, C.denimShade, Math.max(0.75, 0.28 * S), 0.62);
+    this._lineAA(cx - torsoW * 0.84, hipY - 0.96 * S, cx + torsoW * 0.84, hipY - 0.96 * S, C.denimShade, Math.max(0.8, 0.3 * S), 0.48);
+
+    // Red neckerchief.
+    this._ellipseAA(cx + facing * 0.02 * S, hipY - torsoH * 0.88, torsoW * 0.62, Math.max(0.8, 0.4 * S), C.scarf, C.scarfShade, 0.98, 0);
+    this._lineAA(cx + facing * torsoW * 0.30, hipY - torsoH * 0.84, cx + facing * torsoW * 0.55, hipY - torsoH * 0.58, C.scarf, Math.max(0.8, 0.36 * S), 0.9);
+    this._lineAA(cx + facing * torsoW * 0.34, hipY - torsoH * 0.82, cx + facing * torsoW * 0.55, hipY - torsoH * 0.62, C.scarfShade, Math.max(0.45, 0.16 * S), 0.55);
+
+    drawArm(shFrontX, shY, nearElbow.x, nearElbow.y, nearHand.x, nearHand.y, true);
+
+    // Neck, head, hair, grey beard, eye/brow/nose.
+    this._ellipseAA(cx, hipY - torsoH - 0.12 * S, 0.46 * S, 0.42 * S, C.skin, C.skinShade, 1, 0);
+    const headY = hipY - torsoH - 0.95 * S;
+    const hrx = 0.86 * S, hry = 0.94 * S;
+    this._ellipseAA(cx - facing * 0.18 * S, headY + 0.06 * S, hrx * 1.03, hry * 1.03, C.hair, C.hairShade, 0.96, 0);
+    this._ellipseAA(cx + facing * 0.08 * S, headY + 0.06 * S, hrx * 0.92, hry * 0.95, C.skinHi, C.skin, 1, 0);
+    this._ellipseAA(cx - facing * 0.70 * S, headY + 0.16 * S, Math.max(0.52, 0.24 * S), Math.max(0.7, 0.33 * S), C.skin, C.skinShade, 0.95, 0);
+    this._ellipseAA(cx + facing * 0.16 * S, headY + 0.58 * S, Math.max(1.2, 0.60 * S), Math.max(0.9, 0.38 * S), C.beard, C.beardShade, 0.95, 0);
+    this._ellipseAA(cx + facing * 0.54 * S, headY + 0.36 * S, Math.max(0.85, 0.34 * S), Math.max(0.55, 0.17 * S), C.beard, C.beardShade, 0.90, 0);
+    this._dotAA(cx + facing * 0.42 * S, headY + 0.02 * S, Math.max(0.55, 0.24 * S), C.eye, 0.94);
+    this._lineAA(cx + facing * 0.24 * S, headY - 0.28 * S, cx + facing * 0.58 * S, headY - 0.25 * S, C.hair, Math.max(0.6, 0.22 * S), 0.80);
+    this._ellipseAA(cx + facing * 0.70 * S, headY + 0.18 * S, Math.max(0.5, 0.20 * S), Math.max(0.45, 0.18 * S), C.skinHi, C.skin, 0.90, 0);
+
+    // Straw hat with dark band, crown highlight and bright brim edge.
+    const brimY = headY - 0.36 * S;
+    const tilt = -0.06 * facing;
+    this._ellipseAA(cx + facing * 0.10 * S, brimY + 0.13 * S, 1.60 * S, 0.40 * S, C.strawShade, mul(C.strawShade, 0.72), 0.62, tilt);
+    this._ellipseAA(cx + facing * 0.10 * S, brimY, 1.70 * S, 0.44 * S, C.strawHi, C.strawShade, 0.98, tilt);
+    this._lineAA(cx - 1.30 * S, brimY - 0.20 * S, cx - 0.20 * S, brimY - 0.46 * S, C.strawHi, Math.max(0.7, 0.30 * S), 0.78);
+    this._lineAA(cx + facing * 0.15 * S, brimY + 0.36 * S, cx + facing * 1.35 * S, brimY + 0.20 * S, mul(C.strawShade, 0.82), Math.max(0.65, 0.28 * S), 0.55);
+    this._ellipseAA(cx + facing * 0.05 * S, headY - 0.90 * S, 0.90 * S, 0.60 * S, C.strawHi, C.straw, 0.99, -0.04 * facing);
+    this._ellipseAA(cx - 0.24 * S, headY - 1.13 * S, Math.max(1.0, 0.46 * S), Math.max(0.55, 0.18 * S), C.strawHi, null, 0.55, -0.05);
+    this._lineAA(cx - 0.83 * S, headY - 0.62 * S, cx + 0.86 * S, headY - 0.68 * S, C.ribbon, Math.max(0.9, 0.38 * S), 0.94);
+    this._lineAA(cx - 0.78 * S, headY - 0.50 * S, cx + 0.80 * S, headY - 0.56 * S, C.hairShade, Math.max(0.45, 0.16 * S), 0.45);
+    this._dotAA(cx + facing * 0.80 * S, headY - 0.66 * S, Math.max(0.65, 0.30 * S), C.ribbon, 0.95, C.gold);
+
+    if (opts.rim) {
+      const rc = opts.rim;
+      const rkW = Math.max(0.8, 0.36 * S);
+      this._lineAA(cx - 1.36 * S, brimY - 0.22 * S, cx - 0.22 * S, brimY - 0.48 * S, rc, rkW, 0.58);
+      this._lineAA(cx - torsoW * 0.82, shY + 0.25 * S, cx - torsoW * 0.94, hipY - torsoH * 0.34, rc, rkW, 0.48);
+      this._lineAA(cx - 0.62 * S, headY - 0.10 * S, cx - 0.72 * S, headY + 0.42 * S, rc, Math.max(0.65, 0.3 * S), 0.42);
+    }
+    if (opts.rimRight) {
+      const rc = opts.rimRight;
+      const rkW = Math.max(0.8, 0.36 * S);
+      this._lineAA(cx + facing * 1.34 * S, brimY - 0.24 * S, cx + facing * 0.24 * S, brimY - 0.47 * S, rc, rkW, 0.56);
+      this._lineAA(cx + facing * torsoW * 0.80, shY + 0.28 * S, cx + facing * torsoW * 0.92, hipY - torsoH * 0.32, rc, rkW, 0.46);
+      this._lineAA(cx + facing * 0.64 * S, headY - 0.06 * S, cx + facing * 0.72 * S, headY + 0.40 * S, rc, Math.max(0.65, 0.3 * S), 0.40);
+    }
+  }
+
+  // Detailed seated legs: denim trousers with rolled cuffs and shaded leather
+  // boots that dangle/sway over the dock (or rest on the ground under shelter).
+  _drawFisherLegs(cx, baseY, opts = {}) {
+    const S = this.S;
+    const C = this._fisherColors(this.cur.pal);
+    const facing = opts.facing || 1;
+    const legLen = opts.legLen || Math.max(3.0, 2.45 * S);
+    const sway = opts.sway || 0;
+    const legW = Math.max(1.05, 0.60 * S);
+    const legs = [
+      { dx: -0.60 * S, col: C.denimShade, hi: C.denim, bootC: C.bootShade, bootHi: C.boot, sw: 0.72 },
+      { dx: 0.60 * S, col: C.denim, hi: C.denimLit, bootC: C.boot, bootHi: C.bootHi, sw: 1.0 },
+    ];
+    for (const leg of legs) {
+      const x0 = cx + leg.dx;
+      const kneeX = x0 + facing * 0.12 * S + sway * 0.35 * leg.sw;
+      const kneeY = baseY + legLen * 0.52;
+      const footX = x0 + facing * 0.18 * S + sway * leg.sw;
+      const footY = baseY + legLen;
+      this._lineAA(x0, baseY - 0.10 * S, kneeX, kneeY, leg.col, legW, 0.98);
+      this._lineAA(kneeX, kneeY, footX, footY, leg.col, legW * 0.88, 0.98);
+      this._lineAA(x0 - 0.18 * S, baseY, kneeX - 0.16 * S, kneeY, leg.hi, Math.max(0.55, 0.32 * S), 0.52);
+      this._lineAA(kneeX, kneeY + 0.2 * S, footX, footY - 0.1 * S, leg.hi, Math.max(0.5, 0.28 * S), 0.45);
+      this._lineAA(footX - legW * 0.45, footY - 0.10 * S, footX + legW * 0.45, footY - 0.10 * S, leg.hi, Math.max(0.55, 0.28 * S), 0.55);
+      const toeX = footX + facing * 0.38 * S;
+      const toeY = footY + 0.16 * S;
+      this._ellipseAA(toeX, toeY, Math.max(1.05, 0.70 * S), Math.max(0.8, 0.44 * S), leg.bootHi, leg.bootC, 0.98, facing * 0.08);
+      this._lineAA(footX - 0.30 * S, toeY + 0.40 * S, toeX + facing * 0.50 * S, toeY + 0.34 * S, mul(C.bootShade, 0.62), Math.max(0.6, 0.28 * S), 0.75);
+      this._dotAA(toeX + facing * 0.24 * S, toeY - 0.10 * S, Math.max(0.45, 0.22 * S), leg.bootHi, 0.65);
+    }
+  }
+
   _drawRowboat(bx, by, facing = 1, rower = false, rowing = false, oarAng = 0, lantern = 0) {
     const { pal } = this.cur;
     const S = this.S, W = this.W, HOR = this.HOR, WB = this.WB, T = this.terrain;
     const bxi = Math.round(bx), byi = Math.round(by);
     const hullHi = pal.boat_light, hullDk = pal.boat_dark;
     const hullMid = lin2(hullHi, 0.55, hullDk, 0.45);
-    const hullDeep = mul(hullDk, 0.72);
+    const hullDeep = mul(hullDk, 0.68);
+    const hullInk = mul(hullDk, 0.46);
+    const hullRim = lin2(hullHi, 0.68, pal.cloud_top, 0.32);
     const reflC = lin2(pal.band, 0.55, hullDk, 0.45);
-    const hwTop = Math.max(5, Math.round(5.6 * S));
-    const hwBot = Math.max(4, Math.round(4.4 * S));
-    const hullH = Math.max(1, Math.round(1.6 * S));
+    const hwTop = Math.max(5.6, 5.8 * S);
+    const hwBot = Math.max(4.2, 4.35 * S);
+    const hullH = Math.max(1.8, 1.75 * S);
+    const stemLift = 0.62 * S;
     const colTmp = [0, 0, 0];
-    // Lit gunwale with a subtle center-to-ends gradient and AA ends.
-    for (let x = -hwTop; x <= hwTop; x++) {
-      const e = Math.abs(x) / hwTop;
-      const k = e * e * 0.40;
-      colTmp[0] = hullHi[0] + (hullMid[0] - hullHi[0]) * k;
-      colTmp[1] = hullHi[1] + (hullMid[1] - hullHi[1]) * k;
-      colTmp[2] = hullHi[2] + (hullMid[2] - hullHi[2]) * k;
-      this._p(bxi + x, byi, colTmp);
-    }
-    this._blendPx(bxi - hwTop - 1, byi, hullMid, 0.65);
-    this._blendPx(bxi + hwTop + 1, byi, hullMid, 0.65);
-    this._p(bxi - hwTop - 1, byi - 1, hullHi);
-    this._p(bxi + hwTop + 1, byi - 1, hullHi);
-    this._blendPx(bxi - hwTop - 2, byi - 1, hullHi, 0.4);
-    this._blendPx(bxi + hwTop + 2, byi - 1, hullHi, 0.4);
-    // Shaded hull with vertical + horizontal tone gradient, plank seams and ribs.
-    for (let dy = 1; dy <= hullH; dy++) {
-      const ky = (dy - 1) / Math.max(1, hullH);
-      const half = Math.max(2, hwBot - (dy === hullH && hullH > 1 ? 1 : 0));
-      for (let x = -half; x <= half; x++) {
-        const e = Math.abs(x) / half;
-        const k = clamp(0.35 + 0.55 * ky + 0.22 * e * e, 0, 1);
-        colTmp[0] = hullMid[0] + (hullDeep[0] - hullMid[0]) * k;
-        colTmp[1] = hullMid[1] + (hullDeep[1] - hullMid[1]) * k;
-        colTmp[2] = hullMid[2] + (hullDeep[2] - hullMid[2]) * k;
-        this._p(bxi + x, byi + dy, colTmp);
-        if ((x % Math.max(3, Math.round(2.4 * S))) === 0) this._blendPx(bxi + x, byi + dy, hullDk, 0.28);
+    const rows = Math.max(2, Math.ceil(hullH));
+    // Curved wooden hull with upturned ends, shaded planks and a crisp lit gunwale.
+    for (let k = 0; k <= rows; k++) {
+      const tt = k / rows;
+      const half = hwTop + (hwBot - hwTop) * tt;
+      const xa = Math.max(0, Math.floor(bxi - half - 1)), xb = Math.min(W - 1, Math.ceil(bxi + half + 1));
+      for (let x = xa; x <= xb; x++) {
+        const rel = (x - bxi) / half;
+        const ae = Math.abs(rel);
+        if (ae > 1.03) continue;
+        const e = Math.min(1, ae);
+        const lift = stemLift * e * e * e;
+        const yy = Math.round(byi + k - lift);
+        if (yy < 0 || yy >= WB) continue;
+        let cov = 1;
+        if (ae > 0.94) cov = clamp((1.03 - ae) / 0.09, 0, 1);
+        if (k === 0) {
+          const e2 = e * e;
+          colTmp[0] = hullRim[0] + (hullHi[0] - hullRim[0]) * e2 * 0.55;
+          colTmp[1] = hullRim[1] + (hullHi[1] - hullRim[1]) * e2 * 0.55;
+          colTmp[2] = hullRim[2] + (hullHi[2] - hullRim[2]) * e2 * 0.55;
+        } else {
+          const ky = k / rows;
+          const shade = clamp(0.20 + 0.56 * ky + 0.26 * e * e, 0, 1);
+          colTmp[0] = hullMid[0] + (hullDeep[0] - hullMid[0]) * shade;
+          colTmp[1] = hullMid[1] + (hullDeep[1] - hullMid[1]) * shade;
+          colTmp[2] = hullMid[2] + (hullDeep[2] - hullMid[2]) * shade;
+          const rib = Math.abs((x - bxi) % Math.max(3, Math.round(2.4 * S))) < 0.6;
+          if (rib || k === rows) {
+            const dk = k === rows ? 0.45 : 0.26;
+            colTmp[0] += (hullInk[0] - colTmp[0]) * dk;
+            colTmp[1] += (hullInk[1] - colTmp[1]) * dk;
+            colTmp[2] += (hullInk[2] - colTmp[2]) * dk;
+          }
+        }
+        if (cov >= 0.995) this._p(x, yy, colTmp);
+        else this._blendPx(x, yy, colTmp, cov);
       }
-      this._blendPx(bxi - half - 1, byi + dy, hullMid, 0.42);
-      this._blendPx(bxi + half + 1, byi + dy, hullDk, 0.42);
     }
-    this._p(bxi - 1, byi - 1, hullDk);
-    this._blendPx(bxi, byi - 1, hullHi, 0.35);
-    // Soft fading reflection under the keel (gradient instead of flat bars).
-    const reflRows = 4;
-    for (let r = 0; r < reflRows; r++) {
-      const ry = byi + hullH + Math.max(1, Math.round((1.2 + r * 1.5) * S));
+    // Short bow/stern posts catching the light.
+    for (const side of [-1, 1]) {
+      const px0 = bxi + side * hwTop * 0.97;
+      const py0 = byi - stemLift * 0.78;
+      this._ellipseAA(px0, py0, Math.max(1.0, 0.52 * S), Math.max(1.25, 0.72 * S), hullRim, hullDk, 0.96, side * 0.22);
+    }
+    // Hull reflection under the keel (soft broken gradient).
+    for (let r = 0; r < 4; r++) {
+      const ry = byi + Math.ceil(hullH) + Math.max(1, Math.round((1.0 + r * 1.45) * S));
       const wFac = 0.82 - r * 0.17;
       const rw = Math.max(1, Math.round(hwBot * wFac));
-      const a = Math.max(0.12, 0.46 - r * 0.10);
-      if (bxi - rw >= 0 && bxi + rw < W && ry > HOR && ry < Math.min(WB, T.waterLimitY[bxi])) {
+      const a = Math.max(0.12, 0.44 - r * 0.10);
+      if (bxi - rw >= 0 && bxi + rw < W && ry > HOR && ry < Math.min(WB, T.waterLimitY[clamp(bxi, 0, W - 1)])) {
         for (let x = -rw; x <= rw; x++) {
-          const edge = Math.abs(x) / rw;
+          const edge = Math.abs(x) / Math.max(1, rw);
           this._blendPx(bxi + x, ry, r === 0 ? reflC : hullDk, a * (1 - 0.35 * edge));
         }
       }
     }
+    // Open cockpit interior (dark recessed oval) and far gunwale highlight.
+    this._ellipseAA(bxi, byi - 0.10 * S, hwTop * 0.84, Math.max(0.65, 0.43 * S), hullDeep, hullInk, 0.97, 0);
+    this._lineAA(bxi - hwTop * 0.72, byi - 0.30 * S, bxi + hwTop * 0.72, byi - 0.30 * S, hullHi, Math.max(0.75, 0.42 * S), 0.52);
     // Soft AA water glints at bow and stern.
     for (const sideS of [-1, 1]) {
-      const rxW = bxi + sideS * (hwTop + 2);
-      if (rxW >= 0 && rxW < W && byi + 1 < WB) this._blendPx(rxW, byi + 1, pal.ripple, 0.75);
+      const rxW = Math.round(bxi + sideS * (hwTop + 1.6 * S));
+      if (rxW >= 0 && rxW < W && byi + 1 < WB) this._blendPx(rxW, byi + 1, pal.ripple, 0.70);
+    }
+
+    const rowerBaseY = byi + 0.48 * S;
+    // Oars first so the rower's hands sit on top of the handles.
+    let oarHandle = null;
+    if (rower && rowing) {
+      const hx = bxi + facing * (0.92 + Math.cos(oarAng) * 0.45) * S;
+      const hy = rowerBaseY - 2.10 * S + Math.sin(oarAng) * 0.55 * S;
+      oarHandle = { x: hx, y: hy };
+      const bladeBaseX = bxi + facing * (2.0 + Math.cos(oarAng) * 4.7) * S;
+      const bladeBaseY = byi - 0.45 * S + Math.sin(oarAng) * 1.05 * S;
+      const bladeLen = Math.max(2.8, 2.35 * S);
+      const dxB = facing * (0.18 + Math.cos(oarAng) * 0.10) * S;
+      const tipX = bladeBaseX + dxB, tipY = bladeBaseY + bladeLen;
+      this._lineAA(hx, hy, bladeBaseX, bladeBaseY, hullDk, Math.max(1.05, 0.78 * S), 0.97);
+      this._lineAA(hx - 0.08 * S, hy - 0.20 * S, bladeBaseX, bladeBaseY - 0.20 * S, hullHi, Math.max(0.55, 0.28 * S), 0.55);
+      const blen = Math.hypot(dxB, bladeLen);
+      this._ellipseAA((bladeBaseX + tipX) * 0.5, (bladeBaseY + tipY) * 0.5, Math.max(1.5, blen * 0.56), Math.max(0.9, 0.52 * S), hullHi, hullMid, 0.97, Math.atan2(bladeLen, dxB));
+      this._lineAA(bladeBaseX, bladeBaseY, tipX, tipY, hullHi, Math.max(0.6, 0.30 * S), 0.58);
+      this._lineAA(bladeBaseX + facing * 0.16 * S, bladeBaseY + 0.2 * S, tipX, tipY - 0.1 * S, hullMid, Math.max(0.55, 0.30 * S), 0.55);
+      if (tipY > byi + 0.4 * S) this._dotAA(tipX, tipY + 0.3 * S, Math.max(0.65, 0.46 * S), pal.ripple, 0.70);
     }
     if (rower) {
-      const rcol = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
-      this._drawPerson(bxi, byi, rcol, false);
-      if (rowing) {
-        const ox = bxi + (facing * 2.0 + Math.cos(oarAng) * 5.0) * S;
-        const oy = byi + (-2.0 + Math.sin(oarAng) * 2.0) * S;
-        const oy2 = oy + Math.max(1, 2 * S);
-        this._lineAA(bxi, byi - Math.max(2, 3 * S), ox, oy2, hullDk, Math.max(1.1, 0.9 * S));
-        this._lineAA(ox, oy, ox, oy2 + 0.5, hullDk, Math.max(1.4, 1.5 * S), 0.95);
-        this._p(Math.round(ox), Math.round(oy2), hullHi);
-      }
+      const fishing = !rowing;
+      const rodBaseX = bxi + facing * 1.30 * S;
+      const rodBaseY = byi - 2.12 * S;
+      const warmRim = lantern > 0.05 ? lin2(pal.house_window_lit, 0.72, [255, 242, 212], 0.28) : null;
+      this._drawFisherman(bxi, rowerBaseY, {
+        facing,
+        rowing: rowing,
+        fishing,
+        oarAng,
+        hand: oarHandle || (fishing ? { x: rodBaseX + facing * 0.05 * S, y: rodBaseY + 0.05 * S } : null),
+        rimRight: warmRim,
+      });
+    }
+    // Front gunwale lip: curved bright rail that seats the rower inside.
+    const lip = [
+      [-hwTop * 0.94, byi - 0.26 * S],
+      [-hwTop * 0.55, byi + 0.06 * S],
+      [0, byi + 0.26 * S],
+      [hwTop * 0.55, byi + 0.06 * S],
+      [hwTop * 0.94, byi - 0.26 * S],
+    ];
+    for (let i = 0; i < lip.length - 1; i++) {
+      this._lineAA(bxi + lip[i][0], lip[i][1] + 0.32 * S, bxi + lip[i + 1][0], lip[i + 1][1] + 0.32 * S, hullDeep, Math.max(0.75, 0.44 * S), 0.72);
+      this._lineAA(bxi + lip[i][0], lip[i][1], bxi + lip[i + 1][0], lip[i + 1][1], hullRim, Math.max(0.8, 0.44 * S), 0.94);
     }
     if (lantern > 0.05) {
-      const lx = bxi + facing * hwTop;
-      const ly = byi - Math.max(2, Math.round(2 * S));
+      const lx = bxi + facing * (hwTop - 0.2 * S);
+      const ly = byi - Math.max(2.0, 1.85 * S);
+      this._lineAA(bxi + facing * (hwTop - 0.25 * S), byi - stemLift * 0.5, lx, ly + 0.55 * S, hullDk, Math.max(0.7, 0.4 * S), 0.9);
+      this._ellipseAA(lx, ly, Math.max(0.85, 0.46 * S), Math.max(1.05, 0.62 * S), pal.house_window_lit, lin2(pal.boat_dark, 0.6, [210, 120, 62], 0.4), 0.98, 0);
+      this._dotAA(lx, ly - 0.05 * S, Math.max(0.52, 0.30 * S), [255, 248, 224], 0.85);
       this._drawLampGlow(lx, ly, pal.house_window_lit);
     }
   }
@@ -3851,16 +4108,28 @@ export class SceneRenderer {
       this._rippleRing(bxi, byi + Math.max(2, 3 * S), ap, ringHi, ringLo);
     }
     const bite = plan.paused ? 0 : (plan.bite || 0);
-    const rodBaseX = bxi + facing * 1.2 * S;
-    const rodBaseY = byi - 4.0 * S;
-    const tipX = bxi + facing * 12.0 * S;
-    const tipY = byi - 8.0 * S;
-    // Anti-aliased rod with a thin lit edge.
-    this._lineAA(rodBaseX, rodBaseY, tipX, tipY, pal.boat_dark, Math.max(1.0, 0.86 * S), 0.97);
-    this._lineAA(rodBaseX - facing * 0.25 * S, rodBaseY - 0.3 * S, tipX - facing * 0.2 * S, tipY - 0.15 * S,
-      lin2(pal.boat_dark, 0.52, pal.house_trim, 0.48), Math.max(0.5, 0.40 * S), 0.60);
+    const rodBaseX = bxi + facing * 1.32 * S;
+    const rodBaseY = byi - 2.15 * S;
+    const rodMidX = bxi + facing * 6.35 * S;
+    const rodMidY = byi - 4.95 * S + bite * 0.35 * S;
+    const tipX = bxi + facing * 11.8 * S;
+    const tipY = byi - 7.45 * S + bite * 0.85 * S;
+    // Tapered rod with lit edge, reel and line guides.
+    const rodDark = pal.boat_dark;
+    const rodLit = lin2(pal.house_trim, 0.55, pal.cloud_top, 0.35);
+    this._lineAA(rodBaseX, rodBaseY, rodMidX, rodMidY, rodDark, Math.max(1.0, 0.72 * S), 0.97);
+    this._lineAA(rodMidX, rodMidY, tipX, tipY, lin2(rodDark, 0.72, rodLit, 0.28), Math.max(0.75, 0.46 * S), 0.95);
+    this._lineAA(rodBaseX - facing * 0.05 * S, rodBaseY - 0.20 * S, rodMidX, rodMidY - 0.18 * S, rodLit, Math.max(0.5, 0.26 * S), 0.55);
+    this._lineAA(rodMidX, rodMidY - 0.14 * S, tipX, tipY - 0.10 * S, rodLit, Math.max(0.45, 0.20 * S), 0.45);
+    const rlx = rodBaseX + facing * 1.15 * S, rly = rodBaseY + 0.30 * S;
+    this._ellipseAA(rlx, rly, Math.max(0.78, 0.42 * S), Math.max(0.72, 0.38 * S), lin2(pal.dock_top, 0.55, rodDark, 0.45), rodDark, 0.97, 0);
+    this._dotAA(rlx, rly, Math.max(0.5, 0.28 * S), pal.house_window_lit, 0.75);
+    for (const k of [0.35, 0.62, 0.86]) {
+      const gx = rodMidX + (tipX - rodMidX) * k, gy = rodMidY + (tipY - rodMidY) * k;
+      this._dotAA(gx, gy + 0.25 * S, Math.max(0.45, 0.22 * S), pal.house_trim, 0.85);
+    }
     const bobX = tipX + (plan.paused ? 0 : Math.sin(t * 1.3)) * 0.62 * S;
-    const bobY = byi + (4 + bite * 1.4) * S;
+    const bobY = byi + (3.6 + bite * 1.4) * S;
     const lineC = lin2(pal.house_trim, 0.55, pal.band, 0.45);
     this._lineAA(tipX, tipY, bobX, bobY - 0.9 * S, lineC, Math.max(0.65, 0.55 * S), 0.86);
     // Soft glowing float: warm top, red waterline, specular glint.
@@ -3878,6 +4147,10 @@ export class SceneRenderer {
         this._glow(bobX, bobY - 1.4 * S, Math.max(3.0, 3.5 * S), pal.water_light, 0.16 * k, true);
       }
     }
+    // Gripping hands over the rod grip.
+    const C = this._fisherColors(pal);
+    this._ellipseAA(rodBaseX + facing * 0.02 * S, rodBaseY + 0.02 * S, Math.max(1.08, 0.50 * S), Math.max(0.96, 0.44 * S), C.skinHi, C.skin, 0.98, 0);
+    this._ellipseAA(rodBaseX + facing * 0.95 * S, rodBaseY - 0.36 * S, Math.max(1.0, 0.44 * S), Math.max(0.9, 0.40 * S), C.skinHi, C.skin, 0.96, 0);
   }
 
   _drawBoatActor() {
@@ -3946,9 +4219,16 @@ export class SceneRenderer {
       facing = 1;
       this._drawRowboat(bx, by, facing, false, false, 0, 0);
       const bxi = Math.round(bx), byi = Math.round(by);
-      const hwTop = Math.max(5, Math.round(5.6 * S));
-      const rope = lin2(pal.dock_dark, 0.75, pal.band, 0.25);
-      this._line(bxi + hwTop + 1, byi - 1, Math.round(this.tx(113)), HOR, rope);
+      const hwBoat = Math.max(5.6, 5.8 * S);
+      const rope = lin2(pal.dock_dark, 0.68, pal.house_trim, 0.32);
+      const ropeHi = lin2(pal.dock_top, 0.55, pal.sky_hor, 0.45);
+      const ax = bxi + hwBoat + 0.4 * S, ay = byi - 0.55 * S;
+      const dx = this.tx(113.2), dy = HOR - 0.15 * S;
+      const mx = (ax + dx) * 0.5, my = (ay + dy) * 0.5 + 1.2 * S;
+      this._lineAA(ax, ay, mx, my, rope, Math.max(0.8, 0.48 * S), 0.9);
+      this._lineAA(mx, my, dx, dy, rope, Math.max(0.8, 0.48 * S), 0.9);
+      this._lineAA(ax, ay - 0.15 * S, mx, my - 0.15 * S, ropeHi, Math.max(0.45, 0.22 * S), 0.45);
+      this._dotAA(ax, ay, Math.max(0.65, 0.36 * S), ropeHi, 0.85);
     }
     if (activity === "boat") this._boatPose = { kind: "boat", x: bx, y: by, facing };
     else if (plan && plan.mode === "return") this._boatPose = { kind: "return", x: bx, y: by, facing };
@@ -3956,8 +4236,9 @@ export class SceneRenderer {
     else this._boatPose = { kind: "moored", x: bx, y: by, facing };
     this._lastActivity = activity;
 
-    // Pomodoro boat trip fishing extras (rod, bobber, bites, anchoring ring).
-    if (plan && plan.mode === "pomodoro" && plan.stage === "fish") {
+    // Boat fishing extras (rod, bobber, bites, anchoring ring): pomodoro trips
+    // and ambient fishing voyages.
+    if (plan && plan.stage === "fish" && (plan.mode === "pomodoro" || plan.mode === "fishing")) {
       this._drawBoatFishing(plan, Math.round(bx), Math.round(by), facing, t, pal, S);
     }
     // Pier / shelter / rest actors (only when the boat is moored).
@@ -3978,42 +4259,50 @@ export class SceneRenderer {
       : [121, 124, 119, 126][completed % 4];
     const cx = X(pierClassic);
     const paused = !!(pomo && pomo.paused);
-    const col = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
-    const legCol = lin2(pal.band, 0.74, pal.tree_mid, 0.26);
-    const legHi = lin2(legCol, 0.55, pal.cloud_top, 0.22);
-    // Seated on the dock plank (bottom row at HOR-1) with dangling feet.
-    this._drawPerson(cx, HOR, col, false);
-    const legLen = Math.max(2.2, 2.0 * S);
-    const hw = Math.max(0.85, 0.62 * S);
-    const lx0 = cx - hw, lx1 = cx + hw;
-    const sway = S >= 1.5 && !paused ? Math.sin(t * 1.7 + pierClassic) * 0.28 * S : 0;
-    for (const lx of [lx0, lx1]) {
-      const footX = lx + sway;
-      const footY = HOR + legLen;
-      this._lineAA(lx, HOR, footX, footY, legCol, Math.max(1.1, 0.70 * S), 0.97);
-      this._lineAA(lx - 0.18 * S, HOR + 0.2, footX - 0.18 * S, footY - 0.2, legHi, Math.max(0.45, 0.35 * S), 0.48);
-      if (S >= 1.5) this._ellipseAA(footX + 0.20 * S, footY + 0.15 * S, Math.max(0.85, 0.62 * S), Math.max(0.6, 0.45 * S), legCol, mul(legCol, 0.72), 0.95);
-    }
+    const facing = -1; // seated toward the open lake (left), cabin behind him
+    const C = this._fisherColors(pal);
+    const legLen = Math.max(2.8, 2.35 * S);
+    const legSway = S >= 1.5 && !paused ? Math.sin(t * 1.7 + pierClassic) * 0.30 * S : 0;
+    this._drawFisherLegs(cx, HOR, { facing, legLen, sway: legSway });
+
+    let rodBaseX = 0, rodBaseY = 0, tipX = 0, tipY = 0;
     if (fishing) {
+      rodBaseX = cx + facing * 1.55 * S;
+      rodBaseY = HOR - 2.20 * S;
+      tipX = clamp(cx + facing * 9.4 * S, 4 * S, W - 4 * S);
+      tipY = HOR - 6.25 * S;
+      const warmRim = lantern > 0.05 ? lin2(pal.house_window_lit, 0.74, [255, 242, 212], 0.26) : null;
+      this._drawFisherman(cx, HOR, { facing, fishing: true, hand: { x: rodBaseX + facing * 0.12 * S, y: rodBaseY + 0.06 * S }, rimRight: warmRim });
       const ringHi = lin2(pal.water_light, 0.80, pal.ripple, 0.20);
       const ringLo = pal.ripple;
-      const rodBaseX = cx + 1.5 * S, rodBaseY = HOR - 3.0 * S;
-      const rodTipX = cx + 6.5 * S, rodTipY = HOR - 6.0 * S;
-      this._lineAA(rodBaseX, rodBaseY, rodTipX, rodTipY, pal.boat_dark, Math.max(1.0, 0.84 * S), 0.97);
-      this._lineAA(rodBaseX, rodBaseY - 0.28 * S, rodTipX, rodTipY - 0.25 * S,
-        lin2(pal.boat_dark, 0.55, pal.house_trim, 0.45), Math.max(0.5, 0.38 * S), 0.60);
-      const limit = T.waterLimitY[clamp(Math.round(rodTipX), 0, W - 1)] - 3 * S;
-      const by = clamp(HOR + 9 * S, HOR + 4 * S, Math.max(HOR + 4 * S, limit));
       const durSec = Math.max(10, Number(pomo.duration) || 1500);
       const ft = clamp(Number(pomo.progress) || 0, 0, 1) * durSec;
       const bp = (ft + 1.2) % 7.5;
       const bite = paused ? 0 : (bp < 1.5 ? Math.sin((Math.PI * bp) / 1.5) : 0);
-      const bx = rodTipX + (paused ? 0 : Math.sin(t * 1.3 + 0.7)) * 0.58 * S;
+      tipY += bite * 0.8 * S;
+      const rodMidX = (rodBaseX + tipX) * 0.5;
+      const rodMidY = (rodBaseY + tipY) * 0.5 - 0.35 * S + bite * 0.3 * S;
+      const rodDark = pal.boat_dark;
+      const rodLit = lin2(pal.house_trim, 0.55, pal.cloud_top, 0.35);
+      this._lineAA(rodBaseX, rodBaseY, rodMidX, rodMidY, rodDark, Math.max(1.0, 0.72 * S), 0.97);
+      this._lineAA(rodMidX, rodMidY, tipX, tipY, lin2(rodDark, 0.72, rodLit, 0.28), Math.max(0.75, 0.46 * S), 0.95);
+      this._lineAA(rodBaseX - facing * 0.05 * S, rodBaseY - 0.20 * S, rodMidX, rodMidY - 0.18 * S, rodLit, Math.max(0.5, 0.26 * S), 0.55);
+      this._lineAA(rodMidX, rodMidY - 0.14 * S, tipX, tipY - 0.10 * S, rodLit, Math.max(0.45, 0.20 * S), 0.45);
+      const rlx = rodBaseX + facing * 1.15 * S, rly = rodBaseY + 0.30 * S;
+      this._ellipseAA(rlx, rly, Math.max(0.78, 0.42 * S), Math.max(0.72, 0.38 * S), lin2(pal.dock_top, 0.55, rodDark, 0.45), rodDark, 0.97, 0);
+      this._dotAA(rlx, rly, Math.max(0.5, 0.28 * S), pal.house_window_lit, 0.75);
+      for (const k of [0.35, 0.62, 0.86]) {
+        const gx = rodMidX + (tipX - rodMidX) * k, gy = rodMidY + (tipY - rodMidY) * k;
+        this._dotAA(gx, gy + 0.25 * S, Math.max(0.45, 0.22 * S), pal.house_trim, 0.85);
+      }
+      const limit = T.waterLimitY[clamp(Math.round(tipX), 0, W - 1)] - 3 * S;
+      const by = clamp(HOR + 9 * S, HOR + 4 * S, Math.max(HOR + 4 * S, limit));
+      const bx = tipX + (paused ? 0 : Math.sin(t * 1.3 + 0.7)) * 0.58 * S;
       const bobY = by + bite * 1.2 * S;
       const lineC = lin2(pal.house_trim, 0.55, pal.band, 0.45);
-      this._lineAA(rodTipX, rodTipY, bx, bobY - 0.9 * S, lineC, Math.max(0.65, 0.55 * S), 0.86);
+      this._lineAA(tipX, tipY, bx, bobY - 0.9 * S, lineC, Math.max(0.65, 0.55 * S), 0.86);
       this._glow(bx, bobY, Math.max(2.0, 2.3 * S), pal.house_window_lit, 0.25, true);
-      this._ellipseAA(bx, bobY, Math.max(0.85, 0.66 * S), Math.max(1.3, 1.08 * S), pal.house_window_lit, [235, 96, 84], 1);
+      this._ellipseAA(bx, bobY, Math.max(0.85, 0.66 * S), Math.max(1.3, 1.08 * S), pal.house_window_lit, [235, 96, 84], 1, 0);
       this._dotAA(bx, bobY - 0.35 * S, Math.max(0.5, 0.38 * S), [255, 246, 214], 0.88);
       if (bite > 0.18) {
         this._rippleRing(bx, bobY + 1.8 * S, Math.min(0.9, bite * 0.9), ringHi, ringLo);
@@ -4026,27 +4315,43 @@ export class SceneRenderer {
           this._glow(bx, bobY - 1.4 * S, Math.max(3.0, 3.5 * S), pal.water_light, 0.16 * k, true);
         }
       }
+      // Gripping hands over the rod.
+      this._ellipseAA(rodBaseX + facing * 0.02 * S, rodBaseY + 0.02 * S, Math.max(1.08, 0.50 * S), Math.max(0.96, 0.44 * S), C.skinHi, C.skin, 0.98, 0);
+      this._ellipseAA(rodBaseX + facing * 0.92 * S, rodBaseY - 0.34 * S, Math.max(1.0, 0.44 * S), Math.max(0.9, 0.40 * S), C.skinHi, C.skin, 0.96, 0);
     } else {
-      // Resting on the dock: soft shaded bucket beside him.
-      const bxk = cx + 5.0 * S;
-      const bkCol = lin2(pal.boat_light, 0.70, pal.cloud_top, 0.30);
-      const bkDk = pal.boat_dark;
-      const bw = Math.max(1.25, 1.1 * S);
-      const bh = Math.max(2.4, 2.0 * S);
-      const byk = HOR - 0.5;
-      this._ellipseAA(bxk, byk - bh * 0.45, bw, bh * 0.62, bkCol, bkDk, 0.97);
-      this._ellipseAA(bxk, byk - bh * 0.94, bw * 1.05, Math.max(0.7, 0.48 * S), lin2(bkCol, 0.55, pal.cloud_top, 0.45), bkCol, 0.97);
-      this._lineAA(bxk - bw * 0.82, byk - bh * 0.18, bxk + bw * 0.82, byk - bh * 0.18, bkDk, Math.max(0.75, 0.52 * S), 0.58);
-      this._lineAA(bxk - bw * 0.55, byk - bh * 0.78, bxk - bw * 0.70, byk - bh * 0.22, pal.cloud_top, Math.max(0.5, 0.36 * S), 0.45);
+      const warmRim = lantern > 0.05 ? lin2(pal.house_window_lit, 0.74, [255, 242, 212], 0.26) : null;
+      this._drawFisherman(cx, HOR, { facing, fishing: false, rimRight: warmRim });
+      // Resting on the dock: shaded metal pail with rim, interior, hoops and
+      // a curved handle beside him (right, behind the left-facing fisherman).
+      const bxk = cx + 4.9 * S;
+      const byk = HOR - 0.35;
+      const bw = Math.max(1.15, 0.95 * S);
+      const bh = Math.max(2.3, 1.75 * S);
+      const pail = lin2(pal.dock_top, 0.42, pal.cloud_top, 0.58);
+      const pailShade = lin2(pal.boat_dark, 0.52, pal.dock_dark, 0.48);
+      const pailBand = lin2(pal.dock_dark, 0.70, pal.boat_dark, 0.30);
+      this._ellipseAA(bxk, byk - bh * 0.45, bw * 0.92, bh * 0.62, pail, pailShade, 0.98, 0);
+      this._ellipseAA(bxk, byk - bh * 0.92, bw * 1.04, Math.max(0.65, 0.45 * S), lin2(pail, 0.62, pal.cloud_top, 0.38), pail, 0.98, 0);
+      this._ellipseAA(bxk, byk - bh * 0.90, bw * 0.76, Math.max(0.5, 0.28 * S), pailBand, mul(pailBand, 0.55), 0.72, 0);
+      this._lineAA(bxk - bw * 0.88, byk - bh * 0.66, bxk + bw * 0.88, byk - bh * 0.66, pailBand, Math.max(0.68, 0.32 * S), 0.62);
+      this._lineAA(bxk - bw * 0.82, byk - bh * 0.26, bxk + bw * 0.82, byk - bh * 0.26, pailBand, Math.max(0.65, 0.30 * S), 0.55);
+      this._lineAA(bxk - bw * 0.50, byk - bh * 0.80, bxk - bw * 0.56, byk - bh * 0.24, pal.cloud_top, Math.max(0.52, 0.28 * S), 0.58);
+      const hy = byk - bh * 0.94;
+      this._lineAA(bxk - bw * 0.94, hy, bxk - bw * 0.55, hy - bh * 0.42, pailBand, Math.max(0.62, 0.28 * S), 0.82);
+      this._lineAA(bxk - bw * 0.55, hy - bh * 0.42, bxk + bw * 0.55, hy - bh * 0.42, pailBand, Math.max(0.62, 0.28 * S), 0.82);
+      this._lineAA(bxk + bw * 0.55, hy - bh * 0.42, bxk + bw * 0.94, hy, pailBand, Math.max(0.62, 0.28 * S), 0.82);
     }
-    // Dock lantern post (night / dim weather): AA post + warm glow.
+    // Dock lantern post (night / dim weather): AA post, arm, lantern + glow.
     if (lantern > 0.05) {
       const lx = X(130);
       const topY = HOR - Math.max(4, 4.6 * S);
       this._lineAA(lx, HOR - 0.5, lx, topY, pal.dock_dark, Math.max(1.1, 0.86 * S), 0.96);
       this._lineAA(lx - 0.24 * S, HOR - 1, lx - 0.24 * S, topY + 0.5, lin2(pal.dock_dark, 0.55, pal.dock_top, 0.45), Math.max(0.5, 0.36 * S), 0.50);
       this._lineAA(lx, topY, lx + 1.4 * S, topY - 0.6 * S, pal.dock_dark, Math.max(0.9, 0.7 * S), 0.94);
-      this._drawLampGlow(lx + 1.4 * S, topY + 0.2 * S, pal.house_window_lit);
+      const glassX = lx + 1.4 * S, glassY = topY + 0.25 * S;
+      this._ellipseAA(glassX, glassY, Math.max(0.72, 0.42 * S), Math.max(0.92, 0.56 * S), pal.house_window_lit, lin2(pal.boat_dark, 0.6, [210, 120, 62], 0.4), 0.98, 0);
+      this._dotAA(glassX, glassY - 0.05 * S, Math.max(0.5, 0.28 * S), [255, 248, 224], 0.85);
+      this._drawLampGlow(glassX, glassY, pal.house_window_lit);
     }
   }
 
@@ -4058,25 +4363,12 @@ export class SceneRenderer {
     const yb = HOR - 1;
     const wallH = Math.max(7, this.px(9.0));
     const wallTop = yb - wallH;
-    const col = lin2(pal.band, 0.82, pal.tree_dark, 0.18);
-    const legCol = lin2(pal.band, 0.74, pal.tree_mid, 0.26);
-    const legHi = lin2(legCol, 0.55, pal.cloud_top, 0.22);
     const cx = X(131.8);
-    this._drawPerson(cx, HOR, col, false);
-    const legH = Math.max(1.6, 1.5 * S);
-    const hw = Math.max(0.85, 0.62 * S);
-    for (const lx of [cx - hw, cx + hw]) {
-      this._lineAA(lx, HOR, lx, HOR + legH, legCol, Math.max(1.05, 0.68 * S), 0.96);
-      this._lineAA(lx - 0.18 * S, HOR, lx - 0.18 * S, HOR + legH, legHi, Math.max(0.42, 0.32 * S), 0.45);
-      this._ellipseAA(lx + 0.18 * S, HOR + legH, Math.max(0.8, 0.58 * S), Math.max(0.55, 0.42 * S), legCol, mul(legCol, 0.72), 0.95);
-    }
-    // Warm lantern rim light along the figure's left edge (soft AA stroke).
-    const rimC = lin2(pal.house_window_lit, 0.55, col, 0.45);
-    const rimX = cx - Math.max(1.1, hw + 0.8);
-    const torsoH = Math.max(3, Math.round(4.0 * S));
-    const headH = Math.max(1, Math.round(1.6 * S));
-    this._lineAA(rimX, HOR - torsoH - headH - 0.5, rimX, HOR - 1, rimC, Math.max(0.75, 0.58 * S), 0.72);
-    this._glow(rimX, HOR - torsoH * 0.55, Math.max(4.0, 4.5 * S), pal.house_window_lit, 0.14, true);
+    const rimC = lin2(pal.house_window_lit, 0.74, [255, 244, 214], 0.26);
+    // Seated fisherman sheltering under the eave with warm rim light.
+    this._drawFisherLegs(cx, HOR, { facing: 1, legLen: Math.max(2.0, 1.65 * S), sway: 0 });
+    this._drawFisherman(cx, HOR, { facing: 1, fishing: false, rim: rimC });
+    this._glow(cx - 2.0 * S, HOR - 2.4 * S, Math.max(5.0, 5.5 * S), pal.house_window_lit, 0.12, true);
 
     // Hanging fishing net on the wall right of the front window shutters:
     // soft AA mesh instead of hard pixel dashes.
@@ -4096,13 +4388,12 @@ export class SceneRenderer {
       this._lineAA(nx0, yy, nx1, yy, netC, Math.max(0.65, 0.42 * S), 0.50);
     }
     const netW = nx1 - nx0, netH = ny1 - ny0;
-    for (let s = -(netH - mesh); s <= netW - mesh; s += mesh * 1.6) {
-      const ax = s >= 0 ? nx0 + s : nx0, ay = s >= 0 ? ny0 : ny0 - s;
-      const endX = nx0 + s + netH;
-      const bx = endX <= nx1 ? endX : nx1, by = endX <= nx1 ? ny1 : ny0 + (nx1 - (nx0 + s));
+    for (let sOff = -(netH - mesh); sOff <= netW - mesh; sOff += mesh * 1.6) {
+      const ax = sOff >= 0 ? nx0 + sOff : nx0, ay = sOff >= 0 ? ny0 : ny0 - sOff;
+      const endX = nx0 + sOff + netH;
+      const bx = endX <= nx1 ? endX : nx1, by = endX <= nx1 ? ny1 : ny0 + (nx1 - (nx0 + sOff));
       if (bx > ax + 0.3 && by > ay + 0.3) this._lineAA(ax, ay, bx, by, netC, Math.max(0.55, 0.36 * S), 0.34);
     }
-    // Small cork floats along the top line.
     for (let k = 0; k <= 3; k++) {
       this._dotAA(nx0 + ((nx1 - nx0) * k) / 3, ny0, Math.max(0.65, 0.45 * S), lin2(pal.house_trim, 0.3, pal.sun_body, 0.7), 0.9, pal.sun_core);
     }
@@ -4112,6 +4403,8 @@ export class SceneRenderer {
     const ly = wallTop + 1.3 * S;
     this._lineAA(lx, wallTop, lx, ly - 0.9 * S, pal.house_trim, Math.max(0.85, 0.62 * S), 0.95);
     this._lineAA(lx - 0.18 * S, wallTop, lx - 0.18 * S, ly - 0.9 * S, lin2(pal.house_trim, 0.55, pal.sun_core, 0.45), Math.max(0.45, 0.32 * S), 0.55);
+    this._ellipseAA(lx, ly, Math.max(0.78, 0.44 * S), Math.max(0.98, 0.6 * S), pal.house_window_lit, lin2(pal.boat_dark, 0.6, [210, 120, 62], 0.4), 0.97, 0);
+    this._dotAA(lx, ly - 0.06 * S, Math.max(0.52, 0.3 * S), [255, 248, 224], 0.85);
     this._drawLampGlow(lx, ly, pal.house_window_lit);
   }
 
@@ -4637,19 +4930,36 @@ export class SceneRenderer {
   }
 
   _drawFarmerAt(cx, baseY, col, hatCol) {
+    // Standing 32-bit campesino (same fisherman palette/outfit) tending or
+    // harvesting the conuco, with rolled trouser legs, shaded boots and arms
+    // reaching forward toward the watering can / crops.
     const S = this.S;
-    const pal = this.cur.pal;
-    this._drawPerson(cx, baseY, col, true);
-    const legH = Math.max(2, Math.round(2.4 * S));
-    const torsoH = Math.max(3, Math.round(4.2 * S));
-    const headH = Math.max(1, Math.round(1.6 * S));
-    const hTop = baseY - legH - torsoH - headH;
-    // Straw hat: soft shaded brim + crown with AA rim instead of flat pixels.
-    const hatShade = mul(hatCol, 0.68);
-    const hatHi = lin2(hatCol, 0.45, pal.cloud_top, 0.30);
-    this._ellipseAA(cx, hTop - 0.05 * S, Math.max(1.9, 1.75 * S), Math.max(0.62, 0.52 * S), hatCol, hatShade, 0.96, 0);
-    this._ellipseAA(cx, hTop - 0.72 * S, Math.max(1.05, 0.9 * S), Math.max(0.78, 0.62 * S), hatHi, hatCol, 0.97, 0);
-    this._lineAA(cx - 0.72 * S, hTop - 0.55 * S, cx + 0.72 * S, hTop - 0.55 * S, lin2(hatCol, 0.55, mul(hatCol, 0.7), 0.45), Math.max(0.6, 0.45 * S), 0.55);
+    const C = this._fisherColors(this.cur.pal);
+    const facing = 1;
+    const legLen = 2.9 * S;
+    const hipY = baseY - legLen;
+    const legW = Math.max(1.1, 0.64 * S);
+    const legs = [
+      { dx: -0.55 * S, col: C.denimShade, hi: C.denim, bootC: C.bootShade, bootHi: C.boot },
+      { dx: 0.55 * S, col: C.denim, hi: C.denimLit, bootC: C.boot, bootHi: C.bootHi },
+    ];
+    for (const leg of legs) {
+      const x0 = cx + leg.dx;
+      const kneeY = baseY - legLen * 0.52;
+      const kneeX = x0 + facing * 0.10 * S;
+      const ankleX = x0 + facing * 0.16 * S;
+      this._lineAA(x0, hipY + 0.10 * S, kneeX, kneeY, leg.col, legW, 0.98);
+      this._lineAA(kneeX, kneeY, ankleX, baseY - 0.55 * S, leg.col, legW * 0.90, 0.98);
+      this._lineAA(x0 - 0.16 * S, hipY + 0.20 * S, kneeX - 0.14 * S, kneeY, leg.hi, Math.max(0.55, 0.30 * S), 0.50);
+      this._lineAA(ankleX - legW * 0.45, baseY - 0.62 * S, ankleX + legW * 0.45, baseY - 0.62 * S, leg.hi, Math.max(0.55, 0.26 * S), 0.55);
+      const bootX = ankleX + facing * 0.34 * S, bootY = baseY - 0.27 * S;
+      this._ellipseAA(bootX, bootY, Math.max(1.1, 0.74 * S), Math.max(0.78, 0.44 * S), leg.bootHi, leg.bootC, 0.98, 0.04);
+      this._lineAA(ankleX - 0.25 * S, baseY - 0.07 * S, bootX + facing * 0.56 * S, baseY - 0.07 * S, mul(C.bootShade, 0.62), Math.max(0.6, 0.28 * S), 0.75);
+      this._dotAA(bootX + facing * 0.27 * S, bootY - 0.10 * S, Math.max(0.45, 0.22 * S), leg.bootHi, 0.65);
+    }
+    const bustBaseY = hipY + 0.10 * S;
+    const hand = { x: cx + facing * 1.95 * S, y: baseY - 3.75 * S };
+    this._drawFisherman(cx, bustBaseY, { facing, fishing: true, hand });
   }
 
   // -------------------------------------------------------------- foreground
