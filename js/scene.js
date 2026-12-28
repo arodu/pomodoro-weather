@@ -538,31 +538,36 @@ export class SceneRenderer {
     for (let x = 0; x < W; x++) xs[x] = (x + 0.5) / S - X0;
 
     // Far layer
-    const farTop = new Int32Array(W);
+    const farTop = new Int32Array(W), farTopF = new Float32Array(W);
     const farSlope = new Float32Array(W);
     const farH = new Float32Array(W);
     for (let x = 0; x < W; x++) {
       farH[x] = interp(xs[x], farCtrl) * S;
-      farTop[x] = Math.round(HOR - clamp(farH[x], 2 * S, 24 * S));
+      const topF = HOR - clamp(farH[x], 2 * S, 24 * S);
+      farTopF[x] = topF;
+      farTop[x] = Math.floor(topF);
     }
     for (let x = 0; x < W; x++) farSlope[x] = (farH[Math.min(W - 1, x + 1)] - farH[Math.max(0, x - 1)]) / 2;
 
-    // Los Morros
+    // Los Morros: smooth the sampled ridges a bit more and soften the needle
+    // tips/jag so the skyline does not read as pronounced sawtooth.
     let mh = new Float32Array(W);
     for (let x = 0; x < W; x++) mh[x] = interp(xs[x], morrosCtrl) * S;
-    for (let it = 0; it < 2; it++) {
+    for (let it = 0; it < 5; it++) {
       const cp = mh.slice();
       for (let x = 0; x < W; x++) {
         const a = cp[Math.max(0, x - 1)], b = cp[x], c = cp[Math.min(W - 1, x + 1)];
-        mh[x] = a * 0.22 + b * 0.56 + c * 0.22;
+        mh[x] = a * 0.24 + b * 0.52 + c * 0.24;
       }
     }
-    const midTop = new Int32Array(W);
+    const midTop = new Int32Array(W), midTopF = new Float32Array(W);
     for (let x = 0; x < W; x++) {
       const xr = xs[x];
-      const jag = (0.35 * Math.sin(xr * 1.25 + 0.4) + 0.20 * Math.sin(xr * 2.5 + 1.7)) * S * clamp(mh[x] / (32 * S), 0.04, 1);
+      const jag = (0.16 * Math.sin(xr * 1.25 + 0.4) + 0.08 * Math.sin(xr * 2.5 + 1.7)) * S * clamp(mh[x] / (32 * S), 0.04, 1);
       const h = mh[x] > S ? mh[x] + jag : 0;
-      midTop[x] = clamp(Math.round(HOR - clamp(h, 0, 61 * S)), Math.round(30 * S), HOR);
+      const topF = clamp(HOR - clamp(h, 0, 61 * S), Math.round(30 * S), HOR);
+      midTopF[x] = topF;
+      midTop[x] = Math.floor(topF);
     }
 
     // Hills (outside the classic 0..210 span they become gentle rolling hills)
@@ -586,12 +591,23 @@ export class SceneRenderer {
         + 6.5 * Math.exp(-(((xr - 202) / 16) ** 2))
         + rollF) * S;
     }
-    const hbC = hb.map((v) => clamp(v, 3 * S, 26 * S));
-    const hfC = hf.map((v) => clamp(v, 2 * S, 17 * S));
+    let hbC = hb.map((v) => clamp(v, 3 * S, 26 * S));
+    let hfC = hf.map((v) => clamp(v, 2 * S, 17 * S));
+    // Light Gaussian-style smoothing rounds hill crests (no tiny sawtooth bumps).
+    for (let pass = 0; pass < 2; pass++) {
+      const hbP = hbC.slice(), hfP = hfC.slice();
+      for (let x = 1; x < W - 1; x++) {
+        hbC[x] = hbP[x - 1] * 0.25 + hbP[x] * 0.5 + hbP[x + 1] * 0.25;
+        hfC[x] = hfP[x - 1] * 0.25 + hfP[x] * 0.5 + hfP[x + 1] * 0.25;
+      }
+    }
     const hbTop = new Int32Array(W), hfTop = new Int32Array(W);
+    const hbTopF = new Float32Array(W), hfTopF = new Float32Array(W);
     for (let x = 0; x < W; x++) {
-      hbTop[x] = Math.round(HOR - hbC[x]);
-      hfTop[x] = Math.round(HOR - hfC[x]);
+      hbTopF[x] = HOR - hbC[x];
+      hfTopF[x] = HOR - hfC[x];
+      hbTop[x] = Math.floor(hbTopF[x]);
+      hfTop[x] = Math.floor(hfTopF[x]);
     }
     const hbSlope = new Float32Array(W), hfSlope = new Float32Array(W);
     for (let x = 0; x < W; x++) {
@@ -755,8 +771,18 @@ export class SceneRenderer {
       const fade = xr >= 0
         ? clamp(1.0 - Math.max(0, xr - 32.0) / 12.0, 0.25, 1.0)
         : clamp(1.0 - Math.max(0, -xr - Math.max(0, X0 - 26)) / 14.0, 0.25, 1.0);
-      const tl = (3.4 + 2.4 * Math.sin(xr * 0.28 + 0.5) + 1.6 * Math.sin(xr * 0.62 + 1.9) + 0.8 * Math.cos(xr * 1.15)) * fade * S;
-      farTreelineH[x] = clamp(Math.round(tl), 1, Math.max(2, px(9)));
+      // Soft rounded distant canopy (low-frequency rolling crowns).
+      const tl = (4.2 + 1.9 * Math.sin(xr * 0.16 + 0.5) + 0.9 * Math.sin(xr * 0.31 + 1.9)
+        + 0.45 * Math.cos(xr * 0.55 + 0.8)) * fade * S;
+      farTreelineH[x] = clamp(tl, 0.8 * S, Math.max(2, px(9)));
+    }
+    // Smooth the canopy profile so the horizon has no sharp sawtooth spikes.
+    for (let pass = 0; pass < 3; pass++) {
+      const cp = farTreelineH.slice();
+      for (let x = 1; x < W - 1; x++) {
+        if (xs[x - 1] >= 44 && xs[x] >= 44 && xs[x + 1] >= 44) continue;
+        farTreelineH[x] = cp[x - 1] * 0.25 + cp[x] * 0.5 + cp[x + 1] * 0.25;
+      }
     }
     const farPalms = [[Math.round(this.tx(11)), px(10)], [Math.round(this.tx(26)), px(9)]];
     if (X0 > 1) {
@@ -772,18 +798,22 @@ export class SceneRenderer {
 
     // ---- Foreground: promontory and silhouette bank at the canvas corners
     // (u = world logical x from the left edge; portrait u == classic xr).
-    const promTop = new Int32Array(W), fgTop = new Int32Array(W), waterLimitY = new Int32Array(W);
+    const promTop = new Int32Array(W), promTopF = new Float32Array(W);
+    const fgTop = new Int32Array(W), fgTopF = new Float32Array(W);
+    const waterLimitY = new Int32Array(W);
     for (let x = 0; x < W; x++) {
       const u = (x + 0.5) / S;
       const promR = clamp(153.5 - 16.5 * Math.exp(-(((u - 12.0) / 28.0) ** 2)) + 0.8 * Math.sin(u * 0.35 + 0.4), 134, 153);
-      promTop[x] = Math.round(WB - (153 - promR) * S);
+      promTopF[x] = WB - (153 - promR) * S;
+      promTop[x] = Math.floor(promTopF[x]);
       const fgR = clamp(150.4
         - 10.5 * Math.exp(-(((u - 8.0) / 24.0) ** 2))
         - 11.0 * Math.exp(-(((LW - 9.0 - u) / 25.0) ** 2))
         + 1.5 * Math.sin(u * 0.17 + 1.2)
         + 0.8 * Math.sin(u * 0.45 + 0.6)
         + 0.45 * Math.sin(u * 0.93 + 2.4), 136, 152);
-      fgTop[x] = Math.round(WB - (153 - fgR) * S);
+      fgTopF[x] = WB - (153 - fgR) * S;
+      fgTop[x] = Math.floor(fgTopF[x]);
       waterLimitY[x] = Math.min(fgTop[x], u < 52 ? promTop[x] : WB);
     }
 
@@ -815,7 +845,8 @@ export class SceneRenderer {
     this.terrain = {
       r0, rows, size, tonesL, tonesR, farMask, midMask, hbMask, hfMask,
       dyM, dyF, dyB, capZone, hazeMask, snowDepth, farTop, midTop, hbTop, hfTop,
-      farTreelineH, farPalms, promTop, fgTop, waterLimitY,
+      farTopF, midTopF, hbTopF, hfTopF,
+      farTreelineH, farPalms, promTop, fgTop, waterLimitY, promTopF, fgTopF,
     };
   }
 
@@ -1237,11 +1268,14 @@ export class SceneRenderer {
   _disc(cx, cy, r, c, yMax = this.H) {
     const x0 = Math.floor(cx - r - 1), x1 = Math.ceil(cx + r + 1);
     const y0 = Math.floor(cy - r - 1), y1 = Math.min(yMax, Math.ceil(cy + r + 1));
-    const r2 = r * r;
     for (let y = Math.max(0, y0); y < Math.min(this.H, y1); y++) {
       for (let x = Math.max(0, x0); x < Math.min(this.W, x1); x++) {
         const dx = x + 0.5 - cx, dy = y + 0.5 - cy;
-        if (dx * dx + dy * dy <= r2) this._p(x, y, c);
+        // Anti-aliased rim (1 px coverage blend) so the sun/moon discs read as
+        // clean round shapes instead of stair-stepped sawtooth circles.
+        const cov = clamp(r + 0.5 - Math.sqrt(dx * dx + dy * dy), 0, 1);
+        if (cov >= 0.995) this._p(x, y, c);
+        else if (cov > 0.004) this._blendPx(x, y, c, cov);
       }
     }
   }
@@ -1399,22 +1433,45 @@ export class SceneRenderer {
     const y1 = Math.min(this.HOR, Math.ceil(cy + r + 1));
     const x0 = Math.max(0, Math.floor(cx - r - 1));
     const x1 = Math.min(this.W, Math.ceil(cx + r + 1));
+    const invR = 1 / Math.max(0.001, r);
     for (let y = y0; y < y1; y++) {
       for (let x = x0; x < x1; x++) {
-        const nx = (x + 0.5 - cx) / r, ny = (y + 0.5 - cy) / r;
-        const d2 = nx * nx + ny * ny;
-        if (d2 > 1) continue;
-        const nz = Math.sqrt(Math.max(0, 1 - d2));
-        const lit = nx * sinA + nz * cosA > -0.02;
-        if (!lit) {
-          if (!moon.day) this._p(x, y, earth);
-          continue;
-        }
-        let isMaria = false;
+        const nx = (x + 0.5 - cx) * invR, ny = (y + 0.5 - cy) * invR;
+        const d = Math.sqrt(nx * nx + ny * ny);
+        // Anti-aliased lunar limb (coverage blend against the sky).
+        const cov = clamp((1 - d) * r + 0.5, 0, 1);
+        if (cov <= 0.004) continue;
+        const nz = Math.sqrt(Math.max(0, 1 - Math.min(1, d * d)));
+        const litF = nx * sinA + nz * cosA;
+        // Soft 1 px terminator blend between bright limb and earthshine/sky.
+        const litMix = moon.day ? smoothstep(clamp01((litF + 0.035) / 0.07)) : smoothstep(clamp01((litF + 0.05) / 0.10));
+        let mariaMix = 0;
         for (const [mx, my, mr] of maria) {
-          if ((nx - mx) ** 2 + (ny - my) ** 2 <= mr * mr) { isMaria = true; break; }
+          const md = Math.sqrt((nx - mx) ** 2 + (ny - my) ** 2);
+          const mm = clamp((mr - md) * r + 0.5, 0, 1);
+          if (mm > mariaMix) mariaMix = mm;
         }
-        this._p(x, y, isMaria ? crater : core);
+        const litC = [
+          core[0] + (crater[0] - core[0]) * mariaMix,
+          core[1] + (crater[1] - core[1]) * mariaMix,
+          core[2] + (crater[2] - core[2]) * mariaMix,
+        ];
+        let c0, c1, c2, a;
+        if (moon.day) {
+          a = cov * litMix;
+          c0 = litC[0]; c1 = litC[1]; c2 = litC[2];
+        } else {
+          a = cov;
+          c0 = earth[0] + (litC[0] - earth[0]) * litMix;
+          c1 = earth[1] + (litC[1] - earth[1]) * litMix;
+          c2 = earth[2] + (litC[2] - earth[2]) * litMix;
+        }
+        if (a <= 0.004) continue;
+        if (a >= 0.995) {
+          this._p(x, y, [c0, c1, c2]);
+        } else {
+          this._blendPx(x, y, [c0, c1, c2], a);
+        }
       }
     }
   }
@@ -1671,6 +1728,24 @@ export class SceneRenderer {
           c1 = c1 * invH + hazeCol[1] * hk;
           c2 = c2 * invH + hazeCol[2] * hk;
         }
+        // Anti-aliased silhouette top: fractionally blend the first row of the
+        // visible layer with the pixel above (sky or the layer behind it), so
+        // diagonal ridges no longer show pronounced stair-stepped sawtooth.
+        let topI, topF;
+        if (T.hfMask[idx]) { topI = T.hfTop[x]; topF = T.hfTopF[x]; }
+        else if (T.hbMask[idx]) { topI = T.hbTop[x]; topF = T.hbTopF[x]; }
+        else if (T.midMask[idx]) { topI = T.midTop[x]; topF = T.midTopF[x]; }
+        else { topI = T.farTop[x]; topF = T.farTopF[x]; }
+        if (y === topI && y > 0) {
+          const cov = clamp(1 - (topF - topI), 0, 1);
+          if (cov < 0.995) {
+            const oa = ((y - 1) * W + x) * 3;
+            const inv = 1 - cov;
+            c0 = c0 * cov + buf[oa] * inv;
+            c1 = c1 * cov + buf[oa + 1] * inv;
+            c2 = c2 * cov + buf[oa + 2] * inv;
+          }
+        }
         const o = rowO + x * 3;
         buf[o] = c0; buf[o + 1] = c1; buf[o + 2] = c2;
       }
@@ -1810,7 +1885,30 @@ export class SceneRenderer {
         }
       }
     }
-    const tmpl = { kind, trunk, canopy, snow, sw, sh, ax, ay };
+    // Sub-pixel coverage on canopy boundary pixels: softens sawtooth leaf
+    // silhouettes against the sky/behind trees (interior stays crisp).
+    const canopyA = new Float32Array(sh * sw);
+    for (let y = 0; y < sh; y++) {
+      for (let x = 0; x < sw; x++) {
+        const idx = y * sw + x;
+        if (!filled[idx]) continue;
+        let inside = 0;
+        for (let sy2 = 0; sy2 < 2; sy2++) {
+          for (let sx2 = 0; sx2 < 2; sx2++) {
+            const pxp = x + 0.25 + sx2 * 0.5, pyp = y + 0.25 + sy2 * 0.5;
+            let hit = false;
+            for (const [dxc, dyc, rxx, ryy] of clusters) {
+              const rx = Math.max(1.5, rxx), ry = Math.max(1.5, ryy);
+              const ex = (pxp - (ax + dxc)) / rx, ey = (pyp - (ay + dyc)) / ry;
+              if (ex * ex + ey * ey <= 1) { hit = true; break; }
+            }
+            if (hit) inside++;
+          }
+        }
+        canopyA[idx] = inside / 4;
+      }
+    }
+    const tmpl = { kind, trunk, canopy, canopyA, snow, sw, sh, ax, ay };
     this.treeTemplates.set(key, tmpl);
     return tmpl;
   }
@@ -1854,7 +1952,7 @@ export class SceneRenderer {
     const snowK = Math.max(cond.snow, this.cur.amb ? this.cur.amb.snowAccum * 0.85 : 0);
     const showSnow = snowK > 0.30;
     const lut = [null, trunkD, trunkL, dark, midC, light, rimC];
-    const blit = (codes, shiftX, overrideColor) => {
+    const blit = (codes, shiftX, overrideColor, alphaMap) => {
       const x0 = ox + shiftX;
       for (let sy = 0; sy < sh; sy++) {
         const yy = oy + sy;
@@ -1864,13 +1962,17 @@ export class SceneRenderer {
           if (!code) continue;
           const xx = x0 + sx;
           if (xx < 0 || xx >= w) continue;
-          this._p(xx, yy, overrideColor || lut[code]);
+          const c = overrideColor || lut[code];
+          const a = alphaMap ? alphaMap[sy * sw + sx] : 1;
+          if (a <= 0.02) continue;
+          if (a >= 0.995) this._p(xx, yy, c);
+          else this._blendPx(xx, yy, c, a);
         }
       }
     };
     blit(tmpl.trunk, 0);
-    blit(tmpl.canopy, dxSway);
-    if (showSnow) blit(tmpl.snow, dxSway, snowC);
+    blit(tmpl.canopy, dxSway, null, tmpl.canopyA);
+    if (showSnow) blit(tmpl.snow, dxSway, snowC, tmpl.canopyA);
     void sunRight;
   }
 
@@ -1925,15 +2027,19 @@ export class SceneRenderer {
     const farHi = lin2(pal.tree_light, 0.48, pal.mtn_mid, 0.52);
     for (let x = 0; x < W; x++) {
       const th = T.farTreelineH[x];
-      if (!th) continue;
-      for (let dy = 0; dy < th; dy++) {
+      if (th <= 0.01) continue;
+      const maxDy = Math.min(HOR, Math.ceil(th));
+      for (let dy = 0; dy < maxDy; dy++) {
         const yy = HOR - 1 - dy;
         if (yy < 0 || yy >= HOR) continue;
+        const cov = clamp(th - dy, 0, 1);
+        if (cov <= 0.01) continue;
         let col;
         if (dy >= th - Math.max(1, px(1)) && Math.floor(x / Math.max(1, px(1))) % 3 !== 0) col = farHi;
         else if (dy >= th - Math.max(2, px(2.5))) col = farMid;
         else col = farDark;
-        this._p(x, yy, col);
+        if (cov >= 0.995) this._p(x, yy, col);
+        else this._blendPx(x, yy, col, cov);
       }
     }
     for (const [pX, pH] of T.farPalms) {
@@ -3517,10 +3623,21 @@ export class SceneRenderer {
       const span = Math.max(1, ft - pt);
       for (let y = pt; y < ft; y++) {
         const k = smoothstep(clamp01((y - pt) / span));
+        let c0 = promLit[0] + (promMid[0] - promLit[0]) * k;
+        let c1 = promLit[1] + (promMid[1] - promLit[1]) * k;
+        let c2 = promLit[2] + (promMid[2] - promLit[2]) * k;
+        if (y === pt && y > 0) {
+          const cov = clamp(1 - (T.promTopF[x] - pt), 0, 1);
+          if (cov < 0.995) {
+            const oa = ((y - 1) * W + x) * 3;
+            const inv = 1 - cov;
+            c0 = c0 * cov + buf[oa] * inv;
+            c1 = c1 * cov + buf[oa + 1] * inv;
+            c2 = c2 * cov + buf[oa + 2] * inv;
+          }
+        }
         const o = (y * W + x) * 3;
-        buf[o] = promLit[0] + (promMid[0] - promLit[0]) * k;
-        buf[o + 1] = promLit[1] + (promMid[1] - promLit[1]) * k;
-        buf[o + 2] = promLit[2] + (promMid[2] - promLit[2]) * k;
+        buf[o] = c0; buf[o + 1] = c1; buf[o + 2] = c2;
       }
     }
     for (const [rxR, dyR] of [[8, 2.2], [15, 3.5], [22, 2.0], [29, 3.0], [12, 5.5], [20, 6.0]]) {
@@ -3538,9 +3655,20 @@ export class SceneRenderer {
       let o = (top * W + x) * 3;
       for (let y = top; y < H; y++, o += W * 3) {
         const k = smoothstep(clamp01((y - top) / span));
-        buf[o] = bandC[0] + (bankDeep[0] - bandC[0]) * k;
-        buf[o + 1] = bandC[1] + (bankDeep[1] - bandC[1]) * k;
-        buf[o + 2] = bandC[2] + (bankDeep[2] - bandC[2]) * k;
+        let c0 = bandC[0] + (bankDeep[0] - bandC[0]) * k;
+        let c1 = bandC[1] + (bankDeep[1] - bandC[1]) * k;
+        let c2 = bandC[2] + (bankDeep[2] - bandC[2]) * k;
+        if (y === top && y > 0) {
+          const cov = clamp(1 - (T.fgTopF[x] - top), 0, 1);
+          if (cov < 0.995) {
+            const oa = ((y - 1) * W + x) * 3;
+            const inv = 1 - cov;
+            c0 = c0 * cov + buf[oa] * inv;
+            c1 = c1 * cov + buf[oa + 1] * inv;
+            c2 = c2 * cov + buf[oa + 2] * inv;
+          }
+        }
+        buf[o] = c0; buf[o + 1] = c1; buf[o + 2] = c2;
       }
     }
 
