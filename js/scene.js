@@ -333,7 +333,6 @@ export class SceneRenderer {
     this._initTerrain();
     this._initTrees();
     this._initParticles();
-    this._initForegroundFlora();
   }
 
   // ================================================================ INIT
@@ -1191,224 +1190,6 @@ export class SceneRenderer {
         size: r() < 0.35 ? 2 : 1,
       });
     }
-  }
-
-  // Foreground flora: grass tufts, corner broad-leaf rosettes, small meadow
-  // flowers and lily pads on the lake. Deterministic (seeded) and laid out in
-  // canvas pixels so it fills any aspect width (portrait, wide, widget).
-  _initForegroundFlora() {
-    const r = makeRng(4242);
-    const S = this.S, W = this.W, H = this.H, HOR = this.HOR, LW = this.LW, T = this.terrain;
-    const X = (x) => clamp(Math.round(x), 0, W - 1);
-
-    // 1. Grass tufts: low meadow along the ridge, tall lush blades at corners
-    // and a deeper foreground row that fills the bank.
-    this.fgGrass = [];
-    const nTufts = Math.max(105, Math.round((175 * W) / 390));
-    for (let i = 0; i < nTufts; i++) {
-      const u = ((i + 0.15 + r() * 0.7) / nTufts) * LW;
-      const xi = X(u * S);
-      const edge = clamp01(Math.exp(-((u / 31) ** 2)) + Math.exp(-(((LW - u) / 31) ** 2)));
-      const rowRoll = r();
-      const top = T.fgTop[xi];
-      const maxDepth = Math.max(0.5, (H - 1 - top) / S - 0.2);
-      const deepProb = 0.20 + 0.40 * edge;
-      const deepRow = rowRoll > 1 - deepProb;
-      let depth = deepRow ? 4.5 + r() * 24.0 : (rowRoll < 0.52 ? 0.3 + r() * 1.5 : 1.8 + r() * 4.4);
-      depth = Math.min(depth, maxDepth);
-      const baseY = top + depth * S;
-      const phase = r() * Math.PI * 2;
-      const nBlades = 3 + Math.floor(r() * 3) + (edge > 0.45 ? 1 : 0);
-      const blades = [];
-      const hBase = deepRow
-        ? (depth * 0.80 + 1.4 + r() * 2.4 + edge * (4.6 + r() * 4.8)) * S
-        : (3.4 + r() * 3.2 + edge * (8.0 + r() * 10.0)) * S;
-      const tall = !deepRow && rowRoll >= 0.56 ? 1.18 + r() * 0.46 : 1;
-      for (let b = 0; b < nBlades; b++) {
-        const leanPx = ((r() * 2 - 1) * 1.6 + (r() < 0.5 ? -1 : 1) * edge * 1.4) * S;
-        const bh = hBase * (0.62 + r() * 0.62) * tall;
-        blades.push({
-          dx: (r() * 2 - 1) * 1.25 * S,
-          h: bh,
-          lean: leanPx,
-          w: Math.max(0.9, (0.66 + r() * 0.36) * S),
-          tone: r(),
-          curve: 0.35 + r() * 0.35,
-          deep: deepRow,
-        });
-      }
-      this.fgGrass.push({ x: xi, baseY, phase, blades, edge, row: rowRoll });
-    }
-    this.fgGrass.sort((a, b) => a.baseY - b.baseY);
-
-    // 2. Broad-leaf rosettes near the bottom corners.
-    this.fgRosettes = [];
-    const nCorner = Math.max(4, Math.round(4 * (LW / 210)));
-    const perSide = nCorner >= 5 ? 3 : 2;
-    const cornerU = [];
-    for (let side = 0; side < 2; side++) {
-      for (let k = 0; k < perSide; k++) {
-        const u = side === 0 ? 1.8 + k * 6.4 + r() * 2.2 : LW - 2.6 - k * 6.4 - r() * 2.2;
-        cornerU.push([side, u]);
-      }
-    }
-    for (const [side, u] of cornerU) {
-      const xi = X(u * S);
-      if (T.fgTop[xi] >= H - 1) continue;
-      const bankDepth = Math.max(6 * S, H - T.fgTop[xi]);
-      const baseY = Math.min(H - 0.5 * S, Math.max(T.fgTop[xi] + 1.5 * S, H - (0.9 + r() * 2.4) * S));
-      const maxL = clamp(bankDepth * (0.95 + r() * 0.42), 10 * S, 44 * S);
-      const nLeaves = 10 + Math.floor(r() * 5);
-      const leaves = [];
-      for (let l = 0; l < nLeaves; l++) {
-        const lt = nLeaves > 1 ? l / (nLeaves - 1) : 0.5;
-        const spread = (lt * 2 - 1) * (0.98 + r() * 0.18);
-        const ang = -Math.PI / 2 + spread + (side === 0 ? 0.14 : -0.14);
-        const len = maxL * (0.52 + r() * 0.48) * (1 - 0.22 * Math.abs(spread));
-        const width = Math.max(2.1, (1.12 + r() * 0.76) * S);
-        const tone = r();
-        const droop = (0.10 + r() * 0.22) * len * (l % 2 ? 1 : -0.5);
-        leaves.push({ ang, len, width, tone, droop });
-      }
-      // Back (outer) leaves first, then inner leaves.
-      leaves.sort((a, b) => Math.abs(b.ang + Math.PI / 2) - Math.abs(a.ang + Math.PI / 2));
-      this.fgRosettes.push({ x: xi, baseY, leaves, side });
-    }
-    // 2b. Lakeside leaf fans rooted at the bank-top corners so they rise into
-    // the visible lake above the HUD panel.
-    for (let side = 0; side < 2; side++) {
-      for (let k = 0; k < 2; k++) {
-        const u = side === 0 ? 3.2 + k * 8.4 + r() * 1.8 : LW - 3.8 - k * 8.4 - r() * 1.8;
-        const xi = X(u * S);
-        const baseY = T.fgTop[xi] - (0.3 + r() * 0.9) * S;
-        const maxL = (9.5 + r() * 9.5) * S;
-        const nLeaves = 7 + Math.floor(r() * 3);
-        const leaves = [];
-        for (let l = 0; l < nLeaves; l++) {
-          const lt = nLeaves > 1 ? l / (nLeaves - 1) : 0.5;
-          const spread = (lt * 2 - 1) * (0.90 + r() * 0.16);
-          const ang = -Math.PI / 2 + spread + (side === 0 ? 0.12 : -0.12);
-          const len = maxL * (0.55 + r() * 0.45) * (1 - 0.18 * Math.abs(spread));
-          const width = Math.max(1.45, (0.78 + r() * 0.52) * S);
-          leaves.push({ ang, len, width, tone: r(), droop: (0.08 + r() * 0.16) * len * (l % 2 ? 1 : -0.4) });
-        }
-        leaves.sort((a, b) => Math.abs(b.ang + Math.PI / 2) - Math.abs(a.ang + Math.PI / 2));
-        this.fgRosettes.push({ x: xi, baseY, leaves, side, edgeFan: true });
-      }
-    }
-
-    // 3. Small meadow flowers on thin stems.
-    this.fgFlowers = [];
-    const nFlowers = Math.max(16, Math.round((26 * LW) / 210));
-    for (let i = 0; i < nFlowers; i++) {
-      const u = (0.06 + 0.88 * ((i + 0.2 + r() * 0.6) / nFlowers)) * LW;
-      const xi = X(u * S);
-      const top = T.fgTop[xi];
-      const kk = r();
-      const kind = kk < 0.42 ? 0 : (kk < 0.74 ? 1 : 2);
-      this.fgFlowers.push({
-        x: xi,
-        baseY: top + (0.8 + r() * 3.6) * S,
-        stemH: (3.4 + r() * 4.4) * S,
-        kind,
-        phase: r() * Math.PI * 2,
-        size: (1.12 + r() * 0.62) * S,
-        lean: (r() * 2 - 1) * 0.9 * S,
-      });
-    }
-
-    // 3b. Tall foreground reeds/sedges framing the sides and rising above
-    // the bank into the lake (with a few cattail heads on the tallest stems).
-    this.fgTallReeds = [];
-    const addReedClump = (u, n, hMin, hMax, withHead) => {
-      const xi = X(clamp(u, 0.5, LW - 0.5) * S);
-      const clump = {
-        x: xi,
-        baseY: T.fgTop[xi] + (0.3 + r() * 2.4) * S,
-        phase: r() * Math.PI * 2,
-        blades: [],
-      };
-      for (let b = 0; b < n; b++) {
-        const hh = (hMin + r() * (hMax - hMin)) * S;
-        const dir = r() < 0.5 ? -1 : 1;
-        const k = hMax > 0 ? hh / (hMax * S) : 0.5;
-        clump.blades.push({
-          dx: (r() * 2 - 1) * 2.4 * S,
-          h: hh,
-          lean: dir * (1.0 + r() * 4.2) * S * (0.35 + k * 0.9),
-          w: Math.max(1.0, (0.78 + r() * 0.48) * S),
-          tone: r(),
-          head: !!(withHead && b < 2 && k > 0.45),
-          phase: r() * Math.PI * 2,
-        });
-      }
-      this.fgTallReeds.push(clump);
-    };
-    const leftAnchors = [2.6, 6.2, 10.8, 16.2, 23.0, 31.5];
-    const rightAnchors = leftAnchors.map((x) => LW - x);
-    for (let i = 0; i < leftAnchors.length; i++) {
-      addReedClump(leftAnchors[i], 5 + (i % 2), 14 - i * 1.2, 34 - i * 2.6, i < 3);
-      addReedClump(rightAnchors[i], 5 + (i % 2), 14 - i * 1.2, 34 - i * 2.6, i < 3);
-    }
-    if (LW > 260) {
-      addReedClump(1.6, 6, 16, 34, true);
-      addReedClump(LW - 1.6, 6, 16, 34, true);
-    }
-
-    // 3c. Low broad-leaf ground cover scattered over the foreground bank.
-    this.fgCover = [];
-    const nCover = Math.max(42, Math.round((108 * LW) / 210));
-    for (let i = 0; i < nCover; i++) {
-      const u = ((i + 0.2 + r() * 0.6) / nCover) * LW;
-      const xi = X(u * S);
-      const top = T.fgTop[xi];
-      const maxD = (H - 1 - top) / S - 1.2;
-      if (maxD < 3) continue;
-      const depth = 2.4 + r() * Math.max(1, maxD - 2.6);
-      const size = (1.05 + r() * 1.15) * S;
-      const nLeaf = 3 + Math.floor(r() * 2);
-      const leaves = [];
-      for (let l = 0; l < nLeaf; l++) {
-        const ang = -Math.PI / 2 + (l - (nLeaf - 1) / 2) * 0.95 + (r() * 2 - 1) * 0.2;
-        leaves.push({ ang, len: size * (0.8 + r() * 0.5), w: Math.max(0.85, size * (0.45 + r() * 0.22)), tone: r() });
-      }
-      this.fgCover.push({ x: xi, y: top + depth * S, leaves, phase: r() * Math.PI * 2 });
-    }
-    this.fgCover.sort((a, b) => a.y - b.y);
-
-    // 4. Lily pads + lotus blossoms floating near the foreground banks.
-    this.lilies = [];
-    const C = this.X0;
-    const addCluster = (uCenter, count, flower) => {
-      for (let i = 0; i < count; i++) {
-        const uu = clamp(uCenter + (r() * 2 - 1) * 6.5, 3, LW - 3);
-        const xi = X(uu * S);
-        const limit = T.waterLimitY[xi];
-        if (limit <= HOR + 8 * S) continue;
-        const rx = (2.0 + r() * 2.45) * S;
-        const ry = Math.max(0.72, rx * (0.36 + r() * 0.08));
-        const y = limit - (4.5 + r() * 25.0) * S;
-        if (y - ry < HOR + 4 * S || y + ry > limit - 0.5) continue;
-        this.lilies.push({
-          x: uu * S, y, rx, ry,
-          phase: r() * Math.PI * 2,
-          notch: (r() * 2 - 1) * 0.8,
-          tone: r(),
-          flower: !!(flower && i === 0),
-        });
-      }
-    };
-    addCluster(C + 22, 4, false);
-    addCluster(C + 37, 3, false);
-    addCluster(C + 88, 4, true);
-    addCluster(C + 141, 3, false);
-    addCluster(C + 158, 4, true);
-    addCluster(C + 173, 2, false);
-    if (LW > 260) {
-      addCluster(14, 3, false);
-      addCluster(LW - 14, 3, true);
-    }
-    this.lilies.sort((a, b) => a.y - b.y);
   }
 
   // ============================================================ TRANSITIONS
@@ -3695,9 +3476,8 @@ export class SceneRenderer {
     this._drawGarden();
     // 3. Single boat actor (tied, crossing, fishing or pomodoro trip) + wake
     this._drawBoatActor();
-    // 4. Occasional fish jump with clean ripple rings + foreground lily pads
+    // 4. Occasional fish jump with clean ripple rings
     this._drawFish();
-    this._drawLilyPads();
   }
 
   _rippleRing(sx, sy, prog, ringHi, ringLo, dashed = true, scale = 1) {
@@ -4872,192 +4652,6 @@ export class SceneRenderer {
     this._lineAA(cx - 0.72 * S, hTop - 0.55 * S, cx + 0.72 * S, hTop - 0.55 * S, lin2(hatCol, 0.55, mul(hatCol, 0.7), 0.45), Math.max(0.6, 0.45 * S), 0.55);
   }
 
-  // Lily pads with crisp rims, veins, V-notches and occasional lotus blooms.
-  _drawLilyPads() {
-    if (!this.lilies || !this.lilies.length) return;
-    const { pal, nightW, t } = this.cur;
-    const S = this.S;
-    const padDark = lin2(pal.tree_dark, 0.68, pal.water_mid, 0.32);
-    const padMid = lin2(pal.tree_mid, 0.62, pal.hill_light, 0.38);
-    const padLit = lin2(pal.tree_light, 0.45, pal.hill_light, 0.55);
-    const padHi = lin2(pal.tree_rim, 0.48, pal.hill_light, 0.52);
-    const waterC = mix(pal.water_mid, pal.water_near, 0.45);
-    const nightDim = clamp01((nightW - 0.35) / 0.5);
-    const petalBase = lin2(pal.cloud_top, 0.75, pal.sky_hor, 0.25);
-    const petalMid = mix(petalBase, pal.band, 0.38 * nightDim);
-    const petalEdge = lin2(petalMid, 0.55, pal.house_window_lit, 0.45);
-    const petalHi = lin2(petalMid, 0.5, pal.cloud_top, 0.5);
-    for (const lp of this.lilies) {
-      const bob = Math.sin(t * 0.85 + lp.phase) * 0.20 * S;
-      const cx = lp.x, cy = lp.y + bob, rx = lp.rx, ry = lp.ry;
-      // Soft dark pad shadow on the water below.
-      this._ellipseAA(cx, cy + ry * 0.58, rx * 0.92, ry * 0.62, padDark, null, 0.34);
-      this._ellipseAA(cx, cy, rx, ry, padMid, padDark, 0.97, 0);
-      // Crisp upper rim + radial veins.
-      this._lineAA(cx - rx * 0.70, cy - ry * 0.12, cx - rx * 0.26, cy - ry * 0.66, padHi, Math.max(0.65, 0.55 * S), 0.74);
-      this._lineAA(cx + rx * 0.28, cy - ry * 0.64, cx + rx * 0.72, cy - ry * 0.12, padLit, Math.max(0.6, 0.45 * S), 0.52);
-      for (let k = -2; k <= 2; k++) {
-        const a = lp.notch + Math.PI + k * 0.42;
-        this._lineAA(cx, cy, cx + Math.cos(a) * rx * 0.82, cy + Math.sin(a) * ry * 0.82, padLit, Math.max(0.5, 0.38 * S), 0.34);
-      }
-      // V-shaped cut showing the water through the pad.
-      const na = lp.notch;
-      this._lineAA(cx, cy, cx + Math.cos(na) * rx * 1.02, cy + Math.sin(na) * ry * 0.95, waterC, Math.max(0.7, 0.55 * S), 0.88);
-      this._lineAA(cx, cy, cx + Math.cos(na + 0.18) * rx * 0.92, cy + Math.sin(na + 0.18) * ry * 0.95, waterC, Math.max(0.58, 0.42 * S), 0.74);
-      this._dotAA(cx, cy, Math.max(0.65, 0.45 * S), padHi, 0.72);
-      if (lp.flower) {
-        const fx = cx + rx * 0.15, fy = cy - ry * 0.72;
-        // Warmed lotus: back petals, front petals, golden heart.
-        for (let k = 0; k < 6; k++) {
-          const ang = -Math.PI / 2 + (k - 2.5) * 0.50;
-          this._ellipseAA(fx + Math.cos(ang) * 0.92 * S, fy + Math.sin(ang) * 0.56 * S,
-            Math.max(1.15, 1.02 * S), Math.max(0.62, 0.48 * S), petalMid, petalEdge, 0.96, ang);
-        }
-        for (let k = 0; k < 4; k++) {
-          const ang = -Math.PI / 2 + (k - 1.5) * 0.48;
-          this._ellipseAA(fx + Math.cos(ang) * 0.58 * S, fy + Math.sin(ang) * 0.42 * S + 0.12 * S,
-            Math.max(0.92, 0.78 * S), Math.max(0.55, 0.42 * S), petalHi, petalMid, 0.97, ang);
-        }
-        this._dotAA(fx, fy + 0.10 * S, Math.max(0.65, 0.48 * S), pal.sun_body, 0.95, pal.sun_core);
-      }
-    }
-  }
-
-  // Foreground meadow: crisp grass tufts, broad corner leaves and flowers.
-  _drawForegroundFlora(t, windEff, nightW) {
-    const { pal } = this.cur;
-    const S = this.S, W = this.W;
-    const ink = lin2(pal.band, 0.70, pal.tree_dark, 0.30);
-    const dark = lin2(pal.band, 0.46, pal.tree_dark, 0.54);
-    const mid = lin2(pal.band, 0.22, pal.tree_mid, 0.78);
-    const mid2 = lin2(pal.tree_mid, 0.74, pal.tree_light, 0.26);
-    const lit = lin2(pal.tree_light, 0.64, pal.hill_light, 0.36);
-    const hi = lin2(pal.tree_rim, 0.52, pal.hill_light, 0.48);
-
-    // 0. Low broad-leaf ground cover on the bank front.
-    for (const cv of this.fgCover) {
-      const sw = Math.sin(t * 1.05 + cv.phase) * windEff * 0.14 * S;
-      for (const lf of cv.leaves) {
-        const ang = lf.ang + sw / Math.max(0.5, lf.len);
-        const cx = cv.x + Math.cos(ang) * lf.len * 0.55;
-        const cy = cv.y + Math.sin(ang) * lf.len * 0.50;
-        const litC = lf.tone > 0.52 ? mid2 : (lf.tone > 0.24 ? mid : dark);
-        const shadeC = lf.tone > 0.36 ? dark : ink;
-        this._ellipseAA(cx, cy, Math.max(1.5, lf.len * 0.62), Math.max(1.0, lf.w), litC, shadeC, 0.96, ang);
-        this._lineAA(cv.x, cv.y, cv.x + Math.cos(ang) * lf.len * 0.9, cv.y + Math.sin(ang) * lf.len * 0.86, mid2, Math.max(0.55, 0.4 * S), 0.55);
-        this._lineAA(cx - Math.sin(ang) * lf.w * 0.4 - Math.cos(ang) * lf.len * 0.30,
-          cy + Math.cos(ang) * lf.w * 0.4 - Math.sin(ang) * lf.len * 0.30,
-          cx - Math.sin(ang) * lf.w * 0.4 + Math.cos(ang) * lf.len * 0.28,
-          cy + Math.cos(ang) * lf.w * 0.4 + Math.sin(ang) * lf.len * 0.28, hi, Math.max(0.55, 0.36 * S), 0.65);
-      }
-    }
-
-    // 0b. Tall corner reeds/sedges with a few crisp cattail heads.
-    for (const cl of this.fgTallReeds) {
-      const cSway = Math.sin(t * 1.25 + cl.phase) * windEff * 0.80 * S;
-      for (const bl of cl.blades) {
-        const bx = cl.x + bl.dx;
-        if (bx < -3 * S || bx > W + 3 * S) continue;
-        const by = cl.baseY;
-        const tipX = bx + bl.lean + cSway * (0.75 + bl.h * 0.012);
-        const tipY = by - bl.h;
-        const mx = bx + (tipX - bx) * 0.42;
-        const my = by + (tipY - by) * 0.58;
-        const bodyC = bl.tone < 0.30 ? ink : (bl.tone < 0.68 ? dark : mid);
-        const edgeC = bl.tone < 0.42 ? mid : (bl.tone < 0.78 ? mid2 : lit);
-        const w = bl.w;
-        this._lineAA(bx, by, mx, my, ink, w, 0.97);
-        this._lineAA(mx, my, tipX, tipY, bodyC, Math.max(0.8, w * 0.82), 0.96);
-        this._lineAA(mx - 0.28 * S, my, tipX - 0.26 * S, tipY, edgeC, Math.max(0.6, w * 0.45), bl.tone > 0.35 ? 0.74 : 0.48);
-        if (bl.head) {
-          // Cattail spike: shaded capsule + bright edge and warm tip glint.
-          const hx = mx + (tipX - mx) * 0.78, hy = my + (tipY - my) * 0.78;
-          const hh = Math.max(2.4, 2.6 * S), hw = Math.max(1.15, 0.95 * S);
-          const rot = Math.atan2(tipX - mx, -(tipY - my));
-          this._ellipseAA(hx, hy, hw, hh, lin2(pal.house_trim, 0.60, pal.tree_mid, 0.40), lin2(pal.band, 0.78, pal.tree_dark, 0.22), 0.97, rot);
-          this._lineAA(hx - hw * 0.35, hy - hh * 0.72, hx - hw * 0.35, hy + hh * 0.72, hi, Math.max(0.55, 0.42 * S), 0.62);
-          this._dotAA(hx + hw * 0.15, hy - hh * 0.55, Math.max(0.55, 0.4 * S), pal.sun_body, 0.42);
-        }
-      }
-    }
-
-    // 1. Grass tufts (sorted back-to-front at init).
-    for (const cl of this.fgGrass) {
-      const cSway = Math.sin(t * 1.35 + cl.phase) * windEff * 0.55 * S;
-      for (const bl of cl.blades) {
-        const bx = cl.x + bl.dx;
-        if (bx < -2 * S || bx > W + 2 * S) continue;
-        const by = cl.baseY;
-        const tipX = bx + bl.lean + cSway * (0.7 + bl.h * 0.01);
-        const tipY = by - bl.h;
-        const mx = bx + (tipX - bx) * bl.curve;
-        const my = by - bl.h * (0.55 + 0.15 * bl.curve);
-        const baseDarkC = bl.tone < 0.35 ? ink : dark;
-        const bodyC = bl.tone < 0.55 ? dark : mid;
-        const edgeC = bl.tone < 0.70 ? mid2 : lit;
-        const w = bl.w;
-        this._lineAA(bx, by, mx, my, baseDarkC, w, 0.96);
-        this._lineAA(mx, my, tipX, tipY, bodyC, Math.max(0.75, w * 0.82), 0.95);
-        if (bl.h > 2.4 * S) {
-          this._lineAA(mx + 0.20 * S, my, tipX + 0.18 * S, tipY, edgeC, Math.max(0.55, w * 0.46), bl.tone > 0.45 ? 0.68 : 0.42);
-        }
-      }
-    }
-
-    // 2. Broad-leaf corner rosettes in front of the grass (layered leaves).
-    for (const ros of this.fgRosettes) {
-      const sway = Math.sin(t * 1.15 + ros.x * 0.011) * windEff * 0.30 * S;
-      for (const lf of ros.leaves) {
-        const ang = lf.ang + (sway / Math.max(0.001, lf.len)) * 0.8;
-        const ca = Math.cos(ang), sa = Math.sin(ang);
-        const tipX = ros.x + ca * lf.len + Math.cos(ang + 1.2) * lf.droop;
-        const tipY = ros.baseY + sa * lf.len + Math.sin(ang + 0.2) * lf.droop * 0.4 + Math.abs(lf.droop) * 0.15;
-        const midX = (ros.x + tipX) * 0.5, midY = (ros.baseY + tipY) * 0.5;
-        const lenPx = Math.hypot(tipX - ros.x, tipY - ros.baseY);
-        const rot = Math.atan2(tipY - ros.baseY, tipX - ros.x);
-        const litC = lf.tone > 0.66 ? mid2 : (lf.tone > 0.30 ? mid : dark);
-        const bodyC = lf.tone > 0.55 ? mid : dark;
-        const shadeC = lf.tone > 0.42 ? dark : ink;
-        this._ellipseAA(midX, midY, Math.max(2.2, lenPx * 0.53), lf.width, litC, shadeC, 0.98, rot);
-        this._lineAA(ros.x + ca * lf.len * 0.10, ros.baseY + sa * lf.len * 0.10,
-          ros.x + ca * lf.len * 0.88, ros.baseY + sa * lf.len * 0.88, bodyC, Math.max(0.7, 0.5 * S), 0.62);
-        // Crisp lit leaf edge + glossy ridge.
-        this._lineAA(ros.x + ca * lf.len * 0.16, ros.baseY + sa * lf.len * 0.16 - lf.width * 0.38,
-          ros.x + ca * lf.len * 0.82, ros.baseY + sa * lf.len * 0.82 - lf.width * 0.46, hi, Math.max(0.65, 0.46 * S), 0.78);
-        this._lineAA(ros.x + ca * lf.len * 0.26, ros.baseY + sa * lf.len * 0.26 - lf.width * 0.25,
-          ros.x + ca * lf.len * 0.60, ros.baseY + sa * lf.len * 0.60 - lf.width * 0.30, lit, Math.max(0.55, 0.38 * S), 0.50);
-      }
-    }
-
-    // 3. Small meadow flowers on stems (dimmed slightly at night).
-    const nightDim = clamp01((nightW - 0.35) / 0.5);
-    let fWhite = lin2(pal.cloud_top, 0.80, pal.sky_hor, 0.20);
-    let fYellow = pal.sun_body;
-    let fPink = lin2(pal.cloud_top, 0.62, [238, 143, 170], 0.38);
-    fWhite = lin2(fWhite, 0.62, pal.band, 0.38 * nightDim);
-    fYellow = lin2(fYellow, 0.62, pal.band, 0.38 * nightDim);
-    fPink = lin2(fPink, 0.62, pal.band, 0.38 * nightDim);
-    const fPinkSh = lin2(fPink, 0.50, pal.sky_low, 0.50);
-    const fWhiteSh = lin2(fWhite, 0.55, dark, 0.45);
-    const fYellowSh = lin2(fYellow, 0.55, pal.sun_body, 0.45);
-    for (const fl of this.fgFlowers) {
-      const sw = Math.sin(t * 1.6 + fl.phase) * windEff * 0.35 * S;
-      const tx = fl.x + fl.lean + sw;
-      const ty = fl.baseY - fl.stemH;
-      this._lineAA(fl.x, fl.baseY, tx, ty, dark, Math.max(0.8, 0.6 * S), 0.95);
-      this._lineAA(fl.x + 0.25 * S, fl.baseY, tx + 0.25 * S, ty, mid2, Math.max(0.5, 0.38 * S), 0.55);
-      const petalC = fl.kind === 0 ? fWhite : (fl.kind === 1 ? fYellow : fPink);
-      const petalEdge = fl.kind === 0 ? fWhiteSh : (fl.kind === 1 ? fYellowSh : fPinkSh);
-      const rr = fl.size;
-      for (let k = 0; k < 5; k++) {
-        const ang = -Math.PI / 2 + (k * Math.PI * 2) / 5 + 0.2;
-        this._ellipseAA(tx + Math.cos(ang) * rr * 0.82, ty + Math.sin(ang) * rr * 0.66,
-          Math.max(0.85, rr * 0.66), Math.max(0.58, rr * 0.42), petalC, petalEdge, 0.96, ang);
-      }
-      this._dotAA(tx, ty, Math.max(0.62, rr * 0.45), pal.sun_body, 0.95, pal.sun_core);
-    }
-  }
-
   // -------------------------------------------------------------- foreground
   _drawForeground() {
     const { pal, cond, sun, nightW, t, amb } = this.cur;
@@ -5105,19 +4699,17 @@ export class SceneRenderer {
       }
     }
 
-    // 2. Bank: dark silhouette with a smooth gradient into deeper navy and a
-    // subtle green-teal top edge that blends into the meadow above.
+    // 2. Bank: clean dark silhouette with a smooth gradient into deeper navy
     const bankDeep = mul(bandC, 0.72);
-    const bankTopC = lin2(bandC, 0.66, pal.tree_mid, 0.34);
     for (let x = 0; x < W; x++) {
       const top = T.fgTop[x];
       const span = Math.max(1, H - top);
       let o = (top * W + x) * 3;
       for (let y = top; y < H; y++, o += W * 3) {
         const k = smoothstep(clamp01((y - top) / span));
-        let c0 = bankTopC[0] + (bankDeep[0] - bankTopC[0]) * k;
-        let c1 = bankTopC[1] + (bankDeep[1] - bankTopC[1]) * k;
-        let c2 = bankTopC[2] + (bankDeep[2] - bankTopC[2]) * k;
+        let c0 = bandC[0] + (bankDeep[0] - bandC[0]) * k;
+        let c1 = bandC[1] + (bankDeep[1] - bandC[1]) * k;
+        let c2 = bandC[2] + (bankDeep[2] - bandC[2]) * k;
         if (y === top && y > 0) {
           const cov = clamp(1 - (T.fgTopF[x] - top), 0, 1);
           if (cov < 0.995) {
@@ -5153,20 +4745,17 @@ export class SceneRenderer {
     // 4. Spaced blades and thin cattails
     const gust = amb ? amb.windBoost : 0;
     const windEff = 0.45 + 1.75 * Math.min(1, cond.wind + gust);
-    const reedInk = lin2(bandC, 0.72, pal.tree_dark, 0.28);
-    const reedC = lin2(bandC, 0.42, pal.tree_dark, 0.58);
-    const reedMid = lin2(bandC, 0.25, pal.tree_mid, 0.75);
-    const reedHi = lin2(pal.tree_light, 0.58, pal.hill_light, 0.42);
+    const reedC = lin2(bandC, 0.86, pal.tree_dark, 0.14);
+    const reedHi = lin2(bandC, 0.70, pal.tree_mid, 0.30);
     for (const r of this.reeds) {
       const sway = Math.sin(t * 1.55 + r.phase) * r.amp * windEff * 0.75 * S;
       const tx = r.x + r.lean0 + sway;
       const ty = r.base - r.h;
-      // Tapered two-tone blade: deep ink base, green body, crisp lit edge.
+      // Tapered blade: AA curve with a lit upper edge.
       const mx = r.x + (tx - r.x) * 0.45, my = r.base + (ty - r.base) * 0.58;
-      this._lineAA(r.x, r.base, mx, my, reedC, Math.max(1.0, 1.05 * S), 0.96);
-      this._lineAA(mx, my, tx, ty, reedMid, Math.max(0.85, 0.85 * S), 0.94);
-      this._lineAA(r.x + 0.18 * S, r.base, mx + 0.16 * S, my, reedInk, Math.max(0.65, 0.52 * S), 0.45);
-      if (S >= 1.15 && r.h > 3.2 * S) this._lineAA(mx - 0.35 * S, my, tx - 0.30 * S, ty, reedHi, Math.max(0.55, 0.34 * S), 0.55);
+      this._lineAA(r.x, r.base, mx, my, bandC, Math.max(1.0, 1.05 * S), 0.96);
+      this._lineAA(mx, my, tx, ty, bandC, Math.max(0.85, 0.85 * S), 0.92);
+      if (S >= 1.5) this._lineAA(mx - 0.45 * S, my, tx - 0.35 * S, ty, reedHi, 0.6 * S, 0.38);
     }
     const spikeLen = Math.max(5, 5.5 * S);
     const spikeOff = Math.max(2, 2.0 * S);
@@ -5183,21 +4772,14 @@ export class SceneRenderer {
       const fracH = (by - hMid) / Math.max(1, ch);
       const hx = bx + (tipX - bx) * fracH;
       const rot = Math.atan2(tipX - bx, Math.max(1, by - tipY));
-      const headLit = lin2(pal.house_trim, 0.62, pal.tree_mid, 0.38);
-      const headDark = lin2(pal.band, 0.78, pal.tree_dark, 0.22);
-      this._ellipseAA(hx, hMid, hW, hH, headLit, headDark, 0.96, rot);
-      if (hW > 1.05) this._lineAA(hx - hW * 0.30, headTop + 0.6, hx - hW * 0.30, headBot - 0.6, reedHi, Math.max(0.55, 0.5 * S), 0.55);
-      if (hW > 1.05) this._dotAA(hx - hW * 0.28, headTop + 0.9 * S, Math.max(0.5, 0.4 * S), pal.sun_body, 0.35);
-      for (const dirSign of [1, -1]) {
-        const leafX = bx + ((ct.lean0 >= 0 ? 3.2 * S : -3.2 * S) * dirSign + (dirSign < 0 ? -1.2 * S : 1.2 * S)) + sway * 0.5 * dirSign;
-        const leafY = by - ch * (dirSign > 0 ? 0.58 : 0.42);
-        const lmx = bx + (leafX - bx) * 0.5, lmy = by + (leafY - by) * 0.72;
-        this._lineAA(bx, by, lmx, lmy, reedC, Math.max(0.95, 0.92 * S), 0.93);
-        this._lineAA(lmx, lmy, leafX, leafY, reedMid, Math.max(0.8, 0.76 * S), 0.9);
-        if (S >= 1.15) this._lineAA(lmx - 0.18 * S, lmy, leafX - 0.16 * S, leafY, reedHi, Math.max(0.55, 0.36 * S), 0.45);
-      }
+      this._ellipseAA(hx, hMid, hW, hH, reedC, mul(bandC, 0.70), 0.96, rot);
+      if (hW > 1.05) this._lineAA(hx - hW * 0.30, headTop + 0.6, hx - hW * 0.30, headBot - 0.6, reedHi, 0.55 * S, 0.45);
+      const leafX = bx + (ct.lean0 >= 0 ? 3.2 * S : -3.2 * S) + sway * 0.5;
+      const leafY = by - ch * 0.58;
+      const lmx = bx + (leafX - bx) * 0.5, lmy = by + (leafY - by) * 0.72;
+      this._lineAA(bx, by, lmx, lmy, bandC, Math.max(0.95, 0.95 * S), 0.92);
+      this._lineAA(lmx, lmy, leafX, leafY, bandC, Math.max(0.8, 0.8 * S), 0.88);
     }
-    this._drawForegroundFlora(t, windEff, nightW);
 
     // 5. Daytime birds (sun only)
     if (sun && cond.rain < 0.08 && cond.snow < 0.08 && cond.fog < 0.6) {
